@@ -32,15 +32,26 @@ import io.github.rosemoe.sora.widget.component.EditorAutoCompletion
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 
 /**
- * Controller handle letting the Compose accessory bar, Command Palette, Jump-to-Line,
- * and workspace search drive the native `sora-editor` 0.24.4 view cleanly.
+ * Stateful imperative handle to the active `sora-editor` `CodeEditor` view.
+ * Avoids calling `editor.text.toString()` on every keystroke or Compose recomposition;
+ * callers pull the current text lazily via [getTextSnapshot] only when saving, flushing
+ * drafts, running formatters/WAMR extensions, or switching tabs.
  */
 class EditorHandle {
     internal var editor: CodeEditor? = null
+    internal var ignoreCallback: Boolean = false
+
+    fun getTextSnapshot(): String? = editor?.text?.toString()
+
+    fun replaceProgrammaticText(newText: String) {
+        val e = editor ?: return
+        ignoreCallback = true
+        e.setText(newText)
+        ignoreCallback = false
+    }
 
     fun insertText(text: String) {
         val e = editor ?: return
-        // Accept highlighted completion hint when user taps the pinned Tab accessory key
         if (text == "\t") {
             val ac = e.getComponent(EditorAutoCompletion::class.java)
             if (ac.isCompletionInProgress && ac.select()) return
@@ -72,17 +83,24 @@ class EditorHandle {
         e.jumpToLine(lineIdx)
     }
 
-    fun search(query: String, caseSensitive: Boolean, isRegex: Boolean) {
-        val e = editor ?: return
+    /** Returns an inline error message on invalid regex syntax, or null on success. */
+    fun search(query: String, caseSensitive: Boolean, isRegex: Boolean): String? {
+        val e = editor ?: return null
         if (query.isEmpty()) {
             e.searcher.stopSearch()
-            return
+            return null
         }
-        val opts = io.github.rosemoe.sora.widget.EditorSearcher.SearchOptions(
-            !caseSensitive,
-            isRegex,
-        )
-        e.searcher.search(query, opts)
+        return try {
+            val opts = io.github.rosemoe.sora.widget.EditorSearcher.SearchOptions(
+                !caseSensitive,
+                isRegex,
+            )
+            e.searcher.search(query, opts)
+            null
+        } catch (ex: Exception) {
+            e.searcher.stopSearch()
+            ex.message?.substringBefore('\n') ?: "Invalid search pattern"
+        }
     }
 
     fun nextMatch() { editor?.searcher?.gotoNext() }
@@ -105,19 +123,22 @@ fun CodeEditorSurface(
     tabKey: String,
     languageLabel: String,
     text: String,
+    externalRevision: Int,
     fontSizeSp: Int,
     fontFamily: String,
+    lineSpacingMultiplier: Float,
     tabSize: Int,
     insertSpaces: Boolean,
     wordWrap: Boolean,
     showLineNumbers: Boolean,
     bracketHighlight: Boolean,
     autoCompleteEnabled: Boolean,
+    createIdentifiers: Boolean,
     diagnostic: JsonDiagnostic?,
     pendingJump: Pair<Int, Int>?,
     onJumpConsumed: () -> Unit,
     handle: EditorHandle,
-    onTextChanged: (String) -> Unit,
+    onContentDirty: (String) -> Unit,
     onCursorChanged: (Int, Int) -> Unit,
     onHighlightError: (String) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -127,9 +148,11 @@ fun CodeEditorSurface(
     val tokens = LocalGlassTokens.current
     val shape = RoundedCornerShape(20.dp)
     val lastBoundKey = remember { arrayOf("") }
+    val lastExternalRev = remember { intArrayOf(-1) }
     val lastLangKey = remember { arrayOf("") }
     val lastThemeId = remember { arrayOf("") }
-    val ignoreCallback = remember { booleanArrayOf(false) }
+    val currentTabKey = remember { arrayOf(tabKey) }
+    currentTabKey[0] = tabKey
 
     val resolvedTypeface = remember(fontFamily) {
         TextMateManager.resolveTypeface(context, fontFamily)
@@ -152,11 +175,13 @@ fun CodeEditorSurface(
                     )
                     typefaceText = resolvedTypeface
                     typefaceLineNumber = resolvedTypeface
+                    setLineSpacing(0f, lineSpacingMultiplier)
                     // Extra vertical scroll space keeps the last line comfortably above the horizontal scrollbar
                     setVerticalExtraSpaceFactor(0.55f)
                     subscribeEvent(ContentChangeEvent::class.java) { _, _ ->
-                        if (!ignoreCallback[0]) {
-                            onTextChanged(this.text.toString())
+                        // Never call this.text.toString() per keystroke! Signal dirty only.
+                        if (!handle.ignoreCallback) {
+                            onContentDirty(currentTabKey[0])
                         }
                     }
                     subscribeEvent(SelectionChangeEvent::class.java) { event, _ ->
@@ -170,13 +195,14 @@ fun CodeEditorSurface(
                 view.typefaceText = resolvedTypeface
                 view.typefaceLineNumber = resolvedTypeface
                 view.setTextSize(fontSizeSp.toFloat())
+                view.setLineSpacing(0f, lineSpacingMultiplier)
                 view.setTabWidth(tabSize)
                 view.setWordwrap(wordWrap)
                 view.isLineNumberEnabled = showLineNumbers
                 view.isHighlightBracketPair = bracketHighlight
                 view.getComponent(EditorAutoCompletion::class.java).isEnabled = autoCompleteEnabled
 
-                val langKey = "$languageLabel|$tabSize|$insertSpaces|$autoCompleteEnabled|${palette.id}"
+                val langKey = "$languageLabel|$tabSize|$insertSpaces|$autoCompleteEnabled|$createIdentifiers|${palette.id}"
                 if (lastLangKey[0] != langKey) {
                     val tmLang = TextMateManager.createLanguage(
                         context = context,
@@ -185,6 +211,7 @@ fun CodeEditorSurface(
                         tabSize = tabSize,
                         insertSpaces = insertSpaces,
                         autoCompleteEnabled = autoCompleteEnabled,
+                        createIdentifiers = createIdentifiers,
                     )
                     if (tmLang != null) {
                         view.setEditorLanguage(tmLang)
@@ -193,7 +220,7 @@ fun CodeEditorSurface(
                         view.setEditorLanguage(EmptyLanguage())
                     }
                     lastLangKey[0] = langKey
-                    lastThemeId[0] = "" // force color scheme re-sync
+                    lastThemeId[0] = ""
                 } else {
                     (view.editorLanguage as? TextMateLanguage)?.let {
                         it.setTabSize(tabSize)
@@ -207,11 +234,13 @@ fun CodeEditorSurface(
                     lastThemeId[0] = palette.id
                 }
 
-                if (lastBoundKey[0] != tabKey || (view.text.toString() != text && !view.isFocused)) {
-                    ignoreCallback[0] = true
+                // Only replace buffer on tab switch OR explicit external revision bump (Format/WAMR/Draft restore)
+                if (lastBoundKey[0] != tabKey || lastExternalRev[0] != externalRevision) {
+                    handle.ignoreCallback = true
                     view.setText(text)
                     lastBoundKey[0] = tabKey
-                    ignoreCallback[0] = false
+                    lastExternalRev[0] = externalRevision
+                    handle.ignoreCallback = false
                 }
 
                 if (pendingJump != null) {
@@ -266,7 +295,6 @@ private fun applyThemeScheme(editor: CodeEditor, p: CSCodePalette, onHighlightEr
     scheme.setColor(EditorColorScheme.SCROLL_BAR_TRACK, android.graphics.Color.TRANSPARENT)
     scheme.setColor(EditorColorScheme.SCROLL_BAR_THUMB, p.textMuted.copy(alpha = 0.38f).toArgb())
     scheme.setColor(EditorColorScheme.SCROLL_BAR_THUMB_PRESSED, p.accent.copy(alpha = 0.72f).toArgb())
-    // Sync completion popup window colors across all 11 dark & light themes (no white box on CS Dark!)
     scheme.setColor(EditorColorScheme.COMPLETION_WND_BACKGROUND, p.surfaceRaised.toArgb())
     scheme.setColor(EditorColorScheme.COMPLETION_WND_CORNER, p.border.toArgb())
     scheme.setColor(EditorColorScheme.COMPLETION_WND_TEXT_PRIMARY, p.text.toArgb())

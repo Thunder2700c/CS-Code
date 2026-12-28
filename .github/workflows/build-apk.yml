@@ -272,6 +272,60 @@ jobs:
           ls -lh "$OUT_SO"
           "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d "$OUT_SO" | grep -E "SONAME|NEEDED" || true
 
+      - name: Cross-compile WAMR smoke test (android-arm64 link-check)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
+        run: |
+          set -euo pipefail
+          cat > /tmp/wamr_android_CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.22)
+          project(wamr_android_smoke C)
+          set(CMAKE_C_STANDARD 11)
+          set(WAMR_ROOT_DIR "${REPO_ROOT}/third_party/wamr")
+          set(WAMR_BUILD_PLATFORM "android")
+          set(WAMR_BUILD_TARGET "AARCH64")
+          set(WAMR_BUILD_INTERP 1)
+          set(WAMR_BUILD_FAST_INTERP 0)
+          set(WAMR_BUILD_AOT 0)
+          set(WAMR_BUILD_JIT 0)
+          set(WAMR_BUILD_LIBC_BUILTIN 0)
+          set(WAMR_BUILD_LIBC_WASI 0)
+          set(WAMR_BUILD_SIMD 0)
+          set(WAMR_BUILD_MULTI_MODULE 0)
+          set(WAMR_BUILD_SHARED_MEMORY 0)
+          set(WAMR_BUILD_LIB_PTHREAD 0)
+          set(WAMR_BUILD_LIB_WASI_THREADS 0)
+          set(WAMR_BUILD_BULK_MEMORY 1)
+          set(WAMR_BUILD_REF_TYPES 0)
+          set(WAMR_BUILD_INSTRUCTION_METERING 1)
+          set(WAMR_DISABLE_HW_BOUND_CHECK 1)
+          include("${WAMR_ROOT_DIR}/build-scripts/runtime_lib.cmake")
+          add_library(vmlib STATIC ${WAMR_RUNTIME_LIB_SOURCE})
+          target_include_directories(vmlib PUBLIC "${WAMR_ROOT_DIR}/core/iwasm/include")
+          target_compile_options(vmlib PRIVATE -O2 -fPIC -Wno-unused-parameter)
+          add_executable(wamr_smoke_android
+            "${REPO_ROOT}/tools/wamr_smoke_test.c"
+            "${REPO_ROOT}/android-app/app/src/main/cpp/cscode_wamr.c"
+          )
+          target_compile_definitions(wamr_smoke_android PRIVATE CSCODE_HAS_WAMR=1)
+          target_include_directories(wamr_smoke_android PRIVATE
+            "${REPO_ROOT}/android-app/app/src/main/cpp"
+            "${WAMR_ROOT_DIR}/core/iwasm/include"
+          )
+          target_link_options(wamr_smoke_android PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")
+          target_link_libraries(wamr_smoke_android vmlib m dl log)
+          EOF
+          mkdir -p /tmp/wamr_android_build
+          cp /tmp/wamr_android_CMakeLists.txt /tmp/wamr_android_build/CMakeLists.txt
+          cmake -S /tmp/wamr_android_build -B /tmp/wamr_android_build/out -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-26 \
+            -DREPO_ROOT="$PWD"
+          cmake --build /tmp/wamr_android_build/out
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -l /tmp/wamr_android_build/out/wamr_smoke_android | grep -E "LOAD|0x4000" | head -n 6
+          echo "OK: wamr_smoke_android cross-compiled and linked cleanly for arm64-v8a (API 26)"
+
       - name: FOSS dependency audit (build files)
         run: |
           set -euo pipefail
@@ -347,11 +401,14 @@ jobs:
           echo "--- APK size & SHA-256 ---"
           SIZE_BYTES=$(stat -c%s "$APK")
           SIZE_MIB=$(python3 -c "print(f'{${SIZE_BYTES}/1048576:.2f}')")
+          DELTA_BYTES=$(( SIZE_BYTES - 5938221 ))
+          DELTA_KIB=$(python3 -c "print(f'{${DELTA_BYTES}/1024:+.1f}')")
           APK_SHA256=$(sha256sum "$APK" | awk '{print $1}')
-          echo "Release APK size: ${SIZE_BYTES} bytes (${SIZE_MIB} MiB)"
+          echo "Release APK size: ${SIZE_BYTES} bytes (${SIZE_MIB} MiB, delta vs v0.2.1: ${DELTA_KIB} KiB)"
           echo "Release APK SHA-256: ${APK_SHA256}"
           echo "apk_size_bytes=${SIZE_BYTES}" >> "$GITHUB_OUTPUT"
           echo "apk_size_mib=${SIZE_MIB}" >> "$GITHUB_OUTPUT"
+          echo "apk_delta_kib=${DELTA_KIB}" >> "$GITHUB_OUTPUT"
           echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
 
           WARN_BYTES=$(( 22 * 1024 * 1024 ))
@@ -426,6 +483,14 @@ jobs:
                   json.loads(zf.read(c).decode("utf-8"))
               print("OK: all 4 completion dictionaries present and valid JSON in release APK")
 
+              lics = sorted(n for n in zf.namelist() if n.startswith("assets/licenses/") and n.endswith(".txt"))
+              print(f"Found {len(lics)} packaged license texts: {lics}")
+              for need in ("assets/licenses/LGPL-2.1.txt", "assets/licenses/MIT.txt"):
+                  if need not in lics:
+                      print(f"FAIL: missing {need} inside release APK!")
+                      sys.exit(1)
+              print("OK: LGPL-2.1.txt and MIT.txt bundled in release APK")
+
           with open(map_path, "r", encoding="utf-8") as mf:
               mtxt = mf.read()
           required = [
@@ -438,12 +503,13 @@ jobs:
               "com.google.gson.Gson",
               "dev.cscode.ui.editor.CSCodeTextMateLanguage",
               "io.github.rosemoe.sora.lang.completion.SimpleSnippetCompletionItem",
+              "dev.cscode.core.WamrRuntimeBridge",
           ]
           missing = [cls for cls in required if cls + " -> " + cls + ":" not in mtxt]
           if missing:
               print("FAIL: R8 renamed or stripped required class(es):", missing)
               sys.exit(1)
-          print(f"OK: R8 mapping.txt retains all {len(required)} core TextMate/Completion/TM4E/Joni/Gson classes un-obfuscated")
+          print(f"OK: R8 mapping.txt retains all {len(required)} core TextMate/Completion/WAMR/TM4E/Joni/Gson classes un-obfuscated")
           PY
 
       - name: Upload signed release APK artifact
@@ -485,10 +551,17 @@ jobs:
           test -f dist/app-release.apk
           ACTUAL_SHA=$(sha256sum dist/app-release.apk | awk '{print $1}')
           test "$ACTUAL_SHA" = "$APK_SHA256"
+          if [[ "$TAG" == "v0.3.0" || "$TAG" == *-* ]]; then
+            RELEASE_FLAG="--prerelease"
+            RELEASE_TITLE="Crimson Studio Code ${TAG} (Pre-release)"
+          else
+            RELEASE_FLAG="--latest"
+            RELEASE_TITLE="Crimson Studio Code ${TAG}"
+          fi
           cat > release_notes.md <<EOF
           ## Crimson Studio Code (\`CS Code\`) ${TAG}
 
-          Full stable release — signed, R8-minified, resource-shrunk, non-debuggable **arm64-v8a** Android APK (\`dev.cscode\`, \`16 KiB\` page-aligned). Updates cleanly in-place over \`v0.1.0\`, \`v0.1.1\`, and \`v0.2.0\`.
+          Signed, R8-minified, resource-shrunk, non-debuggable **arm64-v8a** Android APK (\`dev.cscode\`, \`16 KiB\` page-aligned). Updates cleanly in-place over \`v0.1.0\`–\`v0.2.1\`.
 
           - **Version:** \`${VN}\` (\`versionCode ${VC}\`)
           - **APK Size:** \`${SIZE_MIB} MiB\`
@@ -497,17 +570,16 @@ jobs:
           - **Native Stack:** Blood \`0.0.25\` (\`libcscode_core.so\`) + sandboxed \`WAMR-2.4.6\` classic interpreter (\`libcscode_jni.so\`) + bundled demo \`json-tools-ext.csext\`
           - **Privacy:** 100% FOSS & local-only (zero Google Play Services, Firebase, AdMob, or analytics).
 
-          ### Highlights
-          - **Syntax Highlighting in R8 Release Builds:** Fixed R8 keep rules (\`tm4e\`, \`jcodings\`, \`joni\`, \`Gson\`, \`sora-editor\`), theme listener registration order, repeatable \`IThemeSource.fromString\` with explicit \`isDark\`, HTML/XML tag/attribute captures, and explicit error surfacing.
-          - **Built-In Offline Code Hints & Snippets (ON by default):** Full snippets + rich hints for **HTML** (52 tags, 6 void tags, 29 attrs, \`!\`/\`html5\`/\`linkcss\`/\`scriptsrc\`), **CSS** (70 properties, 42 values, \`@media\`/\`:root\`/\`@keyframes\`/\`flexcenter\`), and **JavaScript** (39 keywords, 41 DOM/Web APIs, \`clg\`/\`fn\`/\`afn\`/\`ael\`/\`tryc\`/\`imp\`/\`exp\`), plus keyword hints for all 15 remaining built-in languages and active-file identifiers.
-          - **Themed Offline 404 Page:** Missing local routes in WebView preview show a themed CS Code 404 page with **Go Back** and **Open \`index.html\`** actions.
-          - **UI & Ergonomics:** Right-edge anchored \`⋮\` row menu, bottom scrollbar clearance on the last line, pinned \`+\` tab button, trimmed duplicate \`Save\` from the pinned accessory bar, and cleaner SAF folder display names.
-          - **Sandboxing & Verification:** \`cscode-core\` 9/9, \`json-tools-ext\` 1/1, and \`WAMR-2.4.6\` 6/6 (including \`max_memory_pages=17\` OOM trap) verified green in CI; 17/17 TextMate grammars + 4/4 completion dicts verified in APK; \`16 KiB\` ELF alignment verified on every \`.so\`.
-
-          *Status: \`v0.2.1\` enters **maintenance mode** (future updates for bug fixes and requested features only).*
+          ### Highlights (\`v0.3.0\` Final Polish → Maintenance Mode)
+          - **Licensing & Hygiene:** Added root MIT \`LICENSE\`, bundled full \`LGPL-2.1.txt\` + \`MIT.txt\` offline (viewable lazily in **Settings → Open-Source Licenses**), stopped stripping \`META-INF/LGPL2.1\`, and documented relinking/source instructions.
+          - **Transactional \`.csext\` Install:** Validates & parses \`manifest.json\` inside \`.staging\` first, swaps via \`.bak\` backup, writes \`installed.json\` atomically, rolls back on any error, and cleans orphan staging dirs on startup.
+          - **Structured WAMR Errors, JNI Safety & Self-Test:** Preserves \`CSCODE_WAMR_ERR_*\` codes (\`Memory cap reached\`, \`Instruction limit exceeded\`, \`Timed out\`, \`Runtime trap\`, \`Missing export\`, \`Load/ABI error\`), returns raw \`jbyteArray\` safely decoded as UTF-8, uses dynamic output buffer sizing, logs command failures to \`lastError\` + \`Console\`, and adds an on-device **Run Sandbox Self-Test** button + NDK \`arm64-v8a\` link-check in CI.
+          - **Process-Death Draft Recovery:** App-private \`filesDir/drafts/\` cache (capped, NOT \`Bundle\`) restores dirty tabs and \`Untitled-*\` scratch buffers after process kill, with **Recover Draft / Keep Disk File** conflict dialog when disk files change externally.
+          - **Exynos 2200 / Large-Workspace Performance:** Removed per-keystroke & per-recompose \`view.text.toString()\` allocations, defaulted Backdrop Motion to static (plus power-of-two wallpaper downsampling), streamed file copies in \`64 KiB\` chunks, skipped eager subfolder counts, and added a \`512 KiB\` live-check/identifier guard.
+          - **QoL Polish:** \`Aa\` case-sensitive toggle + invalid-regex error display in the in-file Find bar, customizable Accessory Bar (toggle/reorder/reset), persistent bottom panel height preset (\`C/N/T\`), Line Spacing preset (\`Compact/Normal/Relaxed\`), and deduplicated max-15 **Recent Files** list.
           EOF
           gh release create "$TAG" dist/app-release.apk \
             --repo "$GITHUB_REPOSITORY" \
-            --latest \
-            --title "Crimson Studio Code ${TAG}" \
+            "$RELEASE_FLAG" \
+            --title "$RELEASE_TITLE" \
             --notes-file release_notes.md

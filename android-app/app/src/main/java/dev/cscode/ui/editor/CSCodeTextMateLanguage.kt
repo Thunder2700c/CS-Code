@@ -30,7 +30,8 @@ class CSCodeTextMateLanguage(
     languageConfiguration: LanguageConfiguration?,
     grammarRegistry: GrammarRegistry,
     themeRegistry: ThemeRegistry,
-) : TextMateLanguage(grammar, languageConfiguration, grammarRegistry, themeRegistry, true) {
+    private val enableIdentifiers: Boolean = true,
+) : TextMateLanguage(grammar, languageConfiguration, grammarRegistry, themeRegistry, enableIdentifiers) {
 
     override fun requireAutoComplete(
         content: ContentReference,

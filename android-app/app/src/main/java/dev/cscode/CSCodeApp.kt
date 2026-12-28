@@ -5,6 +5,7 @@ import android.content.ComponentCallbacks2
 import dev.cscode.core.EditorCoreDriver
 import dev.cscode.core.NativeEditorCoreDriver
 import dev.cscode.core.WamrRuntimeBridge
+import dev.cscode.data.DraftStore
 import dev.cscode.data.ExtensionManager
 import dev.cscode.data.PreferencesStore
 import dev.cscode.data.WorkspaceRepository
@@ -18,6 +19,8 @@ class CSCodeApp : Application() {
         private set
     lateinit var extensionManager: ExtensionManager
         private set
+    lateinit var draftStore: DraftStore
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -25,6 +28,7 @@ class CSCodeApp : Application() {
         prefsStore = PreferencesStore(this)
         workspaceRepo = WorkspaceRepository(this, coreDriver)
         extensionManager = ExtensionManager(this, coreDriver)
+        draftStore = DraftStore(this)
     }
 
     override fun onTrimMemory(level: Int) {

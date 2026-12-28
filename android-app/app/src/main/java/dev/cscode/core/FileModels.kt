@@ -38,12 +38,46 @@ enum class ProjectTemplate(val label: String, val subtitle: String) {
     JSON_CONFIG("JSON Config", "config.json ready for Format / Lint"),
 }
 
+enum class LineSpacingPreset(val label: String, val multiplier: Float) {
+    COMPACT("Compact", 1.0f),
+    NORMAL("Normal", 1.2f),
+    RELAXED("Relaxed", 1.45f),
+}
+
+enum class PanelHeightPreset(val shortLabel: String, val label: String, val heightDp: Int) {
+    COMPACT("C", "Compact", 112),
+    NORMAL("N", "Normal", 156),
+    TALL("T", "Tall", 220),
+}
+
 @Immutable
 data class RecentWorkspace(
     val uriString: String,
     val displayName: String,
     val isPinned: Boolean = false,
     val isPosix: Boolean = true,
+)
+
+@Immutable
+data class RecentFile(
+    val uriString: String,
+    val displayName: String,
+    val languageLabel: String = "TEXT",
+)
+
+@Immutable
+data class DraftConflict(
+    val tabUri: String,
+    val title: String,
+    val draftContent: String,
+    val diskContent: String,
+)
+
+@Immutable
+data class SandboxSelfTestResult(
+    val ok: Boolean,
+    val summary: String,
+    val checks: List<String>,
 )
 
 @Immutable
@@ -118,6 +152,8 @@ data class ExtensionCallResult(
     val ok: Boolean,
     val output: String = "",
     val pluginErrorCode: Int = 0,
+    val errorCode: Int = 0,
+    val errorLabel: String = "",
     val error: String = "",
 )
 
@@ -157,6 +193,10 @@ data class OpenTab(
     val cursorColumn: Int = 0,
     val isReadOnlyBinary: Boolean = false,
     val isUntitled: Boolean = false,
+    val externalRevision: Int = 0,
+    val baseLastModified: Long = 0L,
+    val baseSizeBytes: Long = -1L,
+    val isLargeFileGuard: Boolean = false,
 )
 
 @Immutable

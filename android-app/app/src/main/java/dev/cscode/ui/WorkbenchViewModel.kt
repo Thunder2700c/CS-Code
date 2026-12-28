@@ -11,6 +11,7 @@ import dev.cscode.core.ClipboardState
 import dev.cscode.core.ConflictPolicy
 import dev.cscode.core.ConsoleLevel
 import dev.cscode.core.ConsoleLogEntry
+import dev.cscode.core.DraftConflict
 import dev.cscode.core.EditorCoreDriver
 import dev.cscode.core.ExtCommandSpec
 import dev.cscode.core.ExtensionSummary
@@ -18,13 +19,18 @@ import dev.cscode.core.FileClass
 import dev.cscode.core.InstalledExtension
 import dev.cscode.core.JsonDiagnostic
 import dev.cscode.core.LineEnding
+import dev.cscode.core.LineSpacingPreset
 import dev.cscode.core.OpenTab
+import dev.cscode.core.PanelHeightPreset
 import dev.cscode.core.ProjectTemplate
+import dev.cscode.core.RecentFile
 import dev.cscode.core.RecentWorkspace
+import dev.cscode.core.SandboxSelfTestResult
 import dev.cscode.core.SearchMatch
 import dev.cscode.core.SearchPage
 import dev.cscode.core.WamrRuntimeBridge
 import dev.cscode.core.WorkspaceEntry
+import dev.cscode.data.DraftStore
 import dev.cscode.data.ExtensionManager
 import dev.cscode.data.PreferencesStore
 import dev.cscode.data.StandardStorageProvider
@@ -66,6 +72,8 @@ data class WorkbenchUiState(
     val activeTabUri: String? = null,
     val activeJsonDiag: JsonDiagnostic? = null,
     val pendingJump: Pair<Int, Int>? = null,
+    val pendingDraftConflict: DraftConflict? = null,
+    val selfTestResult: SandboxSelfTestResult? = null,
     val searchQuery: String = "",
     val searchRegex: Boolean = false,
     val searchCaseSensitive: Boolean = false,
@@ -86,6 +94,7 @@ class WorkbenchViewModel(
     private val prefs: PreferencesStore,
     val repo: WorkspaceRepository,
     val extManager: ExtensionManager,
+    private val draftStore: DraftStore,
 ) : ViewModel() {
 
     val preferences: StateFlow<UiPreferences> = prefs.preferences.stateIn(
@@ -106,7 +115,9 @@ class WorkbenchViewModel(
     val hasBundledDemoExt: Boolean
         get() = extManager.hasBundledDemoAsset()
 
+    private var activeTextProvider: (() -> String?)? = null
     private var autoSaveJob: Job? = null
+    private var draftFlushJob: Job? = null
     private var jsonCheckJob: Job? = null
     private var searchJob: Job? = null
     private var consoleSeq = 0L
@@ -124,6 +135,7 @@ class WorkbenchViewModel(
             prefs.preferences.collect { p ->
                 if (!sessionRestored) {
                     sessionRestored = true
+                    pruneMissingRecentFiles(p.recentFiles)
                     val initialRoot = if (!p.activeTreeUri.isNullOrBlank()) {
                         p.activeTreeUri
                     } else {
@@ -133,13 +145,176 @@ class WorkbenchViewModel(
                         defUri
                     }
                     openWorkspaceFolder(initialRoot, recordRecent = !p.activeTreeUri.isNullOrBlank())
-                    if (p.lastOpenTabUris.isNotEmpty()) {
-                        p.lastOpenTabUris
-                            .filterNot { it.startsWith("untitled://") }
-                            .forEach { uri -> openFile(uri, setActive = uri == p.lastActiveTabUri) }
+
+                    val savedDrafts = draftStore.loadAllDrafts()
+                    val draftByUri = savedDrafts.associateBy { it.uriString }
+
+                    // Restore backed workspace tabs first (applying draft if disk unchanged, else conflict prompt)
+                    val backedUris = (p.lastOpenTabUris.filterNot { it.startsWith("untitled://") } +
+                        savedDrafts.filterNot { it.isUntitled }.map { it.uriString }).distinct()
+                    for (uri in backedUris) {
+                        val draft = draftByUri[uri]
+                        if (draft == null) {
+                            openFile(uri, setActive = uri == p.lastActiveTabUri)
+                        } else {
+                            restoreBackedTabWithDraft(uri, draft, setActive = uri == p.lastActiveTabUri)
+                        }
                     }
+
+                    // Restore Untitled scratch tabs directly from DraftStore
+                    var maxUntitled = 0
+                    for (draft in savedDrafts.filter { it.isUntitled }) {
+                        val num = draft.title.removePrefix("Untitled-").toIntOrNull() ?: 0
+                        if (num > maxUntitled) maxUntitled = num
+                        val tab = OpenTab(
+                            uriString = draft.uriString,
+                            title = draft.title,
+                            languageLabel = draft.languageLabel,
+                            content = draft.content,
+                            isModified = true,
+                            lineEnding = draft.lineEnding,
+                            isUntitled = true,
+                            externalRevision = 1,
+                            isLargeFileGuard = draft.content.length >= LARGE_GUARD_CHARS,
+                        )
+                        _uiState.update { s ->
+                            s.copy(
+                                openTabs = s.openTabs.filterNot { it.uriString == draft.uriString } + tab,
+                                activeTabUri = s.activeTabUri ?: tab.uriString,
+                            )
+                        }
+                    }
+                    if (maxUntitled >= untitledSeq) untitledSeq = maxUntitled + 1
                 }
             }
+        }
+    }
+
+    fun bindActiveTextProvider(provider: (() -> String?)?) {
+        activeTextProvider = provider
+    }
+
+    /** Pulls the live text buffer from CodeEditor lazily (only on Save/Draft/Format/Tab switch). */
+    fun syncActiveTabFromEditor(): String? {
+        val activeUri = _uiState.value.activeTabUri ?: return null
+        val snap = activeTextProvider?.invoke() ?: return _uiState.value.openTabs.firstOrNull { it.uriString == activeUri }?.content
+        _uiState.update { s ->
+            s.copy(
+                openTabs = s.openTabs.map { t ->
+                    if (t.uriString == activeUri && t.content != snap) t.copy(content = snap) else t
+                },
+            )
+        }
+        return snap
+    }
+
+    private suspend fun restoreBackedTabWithDraft(
+        uriString: String,
+        draft: dev.cscode.data.SavedDraft,
+        setActive: Boolean,
+    ) {
+        val exists = withContext(Dispatchers.IO) { repo.uriExistsReadable(uriString) }
+        if (!exists) {
+            // Disk file gone — keep draft text accessible as modified tab so user doesn't lose work
+            val tab = OpenTab(
+                uriString = draft.uriString,
+                title = draft.title,
+                languageLabel = draft.languageLabel,
+                content = draft.content,
+                isModified = true,
+                lineEnding = draft.lineEnding,
+                isUntitled = false,
+                externalRevision = 1,
+                isLargeFileGuard = draft.content.length >= LARGE_GUARD_CHARS,
+            )
+            _uiState.update { s ->
+                s.copy(
+                    openTabs = s.openTabs.filterNot { it.uriString == uriString } + tab,
+                    activeTabUri = if (setActive || s.activeTabUri == null) uriString else s.activeTabUri,
+                )
+            }
+            return
+        }
+
+        val (diskMtime, diskSize) = withContext(Dispatchers.IO) { repo.statFile(uriString) }
+        val diskBytes = repo.readBytes(uriString)
+        val diskText = diskBytes.toString(Charsets.UTF_8)
+        val changedExternally = draft.baseSizeBytes >= 0 &&
+            diskSize >= 0 &&
+            (diskSize != draft.baseSizeBytes || (draft.baseLastModified > 0 && diskMtime > 0 && diskMtime != draft.baseLastModified)) &&
+            diskText != draft.content
+
+        val name = repo.resolveDisplayName(uriString)
+        val useText = if (changedExternally) diskText else draft.content
+        val tab = OpenTab(
+            uriString = uriString,
+            title = name,
+            languageLabel = draft.languageLabel.ifBlank { repo.languageLabelFor(name) },
+            content = useText,
+            isModified = !changedExternally && draft.content != diskText,
+            lineEnding = draft.lineEnding,
+            isUntitled = false,
+            externalRevision = 1,
+            baseLastModified = diskMtime,
+            baseSizeBytes = diskSize,
+            isLargeFileGuard = useText.length >= LARGE_GUARD_CHARS,
+        )
+        _uiState.update { s ->
+            s.copy(
+                openTabs = s.openTabs.filterNot { it.uriString == uriString } + tab,
+                activeTabUri = if (setActive || s.activeTabUri == null) uriString else s.activeTabUri,
+                pendingDraftConflict = if (changedExternally) {
+                    DraftConflict(
+                        tabUri = uriString,
+                        title = name,
+                        draftContent = draft.content,
+                        diskContent = diskText,
+                    )
+                } else s.pendingDraftConflict,
+            )
+        }
+        if (draft.content == diskText) {
+            draftStore.deleteDraft(uriString)
+        }
+    }
+
+    fun resolveDraftConflict(recoverDraft: Boolean) = viewModelScope.launch {
+        val conflict = _uiState.value.pendingDraftConflict ?: return@launch
+        if (recoverDraft) {
+            _uiState.update { s ->
+                s.copy(
+                    pendingDraftConflict = null,
+                    openTabs = s.openTabs.map { t ->
+                        if (t.uriString == conflict.tabUri) {
+                            t.copy(
+                                content = conflict.draftContent,
+                                isModified = true,
+                                externalRevision = t.externalRevision + 1,
+                                isLargeFileGuard = conflict.draftContent.length >= LARGE_GUARD_CHARS,
+                            )
+                        } else t
+                    },
+                    statusMessage = "Recovered draft for ${conflict.title}",
+                )
+            }
+        } else {
+            draftStore.deleteDraft(conflict.tabUri)
+            _uiState.update { s ->
+                s.copy(
+                    pendingDraftConflict = null,
+                    statusMessage = "Kept disk version of ${conflict.title}",
+                )
+            }
+        }
+    }
+
+    private suspend fun pruneMissingRecentFiles(files: List<RecentFile>) {
+        if (files.isEmpty()) return
+        val kept = withContext(Dispatchers.IO) {
+            files.filter { repo.uriExistsReadable(it.uriString) }
+        }
+        if (kept.size != files.size) {
+            prefs.setRecentFiles(kept)
         }
     }
 
@@ -155,7 +330,7 @@ class WorkbenchViewModel(
                 sizeBytes = 0L,
                 isHidden = false,
                 fileClass = FileClass.TEXT,
-                childCount = f.listFiles()?.count { !it.name.startsWith(".") } ?: 0,
+                childCount = -1,
             )
         }
         val active = preferences.value.activeTreeUri
@@ -175,11 +350,13 @@ class WorkbenchViewModel(
     fun setTheme(id: String) = viewModelScope.launch { prefs.setTheme(id) }
     fun setFollowSystem(v: Boolean) = viewModelScope.launch { prefs.setFollowSystem(v) }
     fun setGlassIntensity(v: GlassIntensity) = viewModelScope.launch { prefs.setGlassIntensity(v) }
+    fun setBackdropMotion(v: Boolean) = viewModelScope.launch { prefs.setBackdropMotion(v) }
     fun setRespectBatterySaver(v: Boolean) = viewModelScope.launch { prefs.setRespectBatterySaver(v) }
     fun setAmbientScrim(v: Float) = viewModelScope.launch { prefs.setAmbientScrim(v) }
     fun setWallpaperUri(uri: String?) = viewModelScope.launch { prefs.setWallpaperUri(uri) }
     fun setFontSize(sp: Int) = viewModelScope.launch { prefs.setFontSize(sp) }
     fun setFontFamily(family: String) = viewModelScope.launch { prefs.setFontFamily(family) }
+    fun setLineSpacing(preset: LineSpacingPreset) = viewModelScope.launch { prefs.setLineSpacing(preset) }
     fun setTabSize(size: Int) = viewModelScope.launch { prefs.setTabSize(size) }
     fun setInsertSpaces(v: Boolean) = viewModelScope.launch { prefs.setInsertSpaces(v) }
     fun setWordWrap(v: Boolean) = viewModelScope.launch { prefs.setWordWrap(v) }
@@ -190,6 +367,10 @@ class WorkbenchViewModel(
     fun setBracketHighlight(v: Boolean) = viewModelScope.launch { prefs.setBracketHighlight(v) }
     fun setAutoCompleteEnabled(v: Boolean) = viewModelScope.launch { prefs.setAutoCompleteEnabled(v) }
     fun setShowAccessoryBar(v: Boolean) = viewModelScope.launch { prefs.setShowAccessoryBar(v) }
+    fun setAccessoryKeyOrder(ids: List<String>) = viewModelScope.launch { prefs.setAccessoryKeyOrder(ids) }
+    fun resetAccessoryKeyOrder() = viewModelScope.launch { prefs.resetAccessoryKeyOrder() }
+    fun setPanelExpanded(v: Boolean) = viewModelScope.launch { prefs.setPanelExpanded(v) }
+    fun setPanelHeightPreset(preset: PanelHeightPreset) = viewModelScope.launch { prefs.setPanelHeightPreset(preset) }
     fun setRespectGitignore(v: Boolean) = viewModelScope.launch { prefs.setRespectGitignore(v) }
     fun setConfirmDelete(v: Boolean) = viewModelScope.launch { prefs.setConfirmDelete(v) }
     fun setWasmLimits(memMb: Int, fuelM: Int) = viewModelScope.launch { prefs.setWasmLimits(memMb, fuelM) }
@@ -346,7 +527,6 @@ class WorkbenchViewModel(
             }
         } else {
             val parts = rel.split('/').filter { it.isNotEmpty() }
-            // Walk SAF parent chain back to root for exact breadcrumb URIs
             val chain = mutableListOf<Pair<String, String>>()
             var cursor: String? = currentUri
             var idx = parts.lastIndex
@@ -360,7 +540,6 @@ class WorkbenchViewModel(
         return result
     }
 
-    /** CrimsonFS-style folder navigation: single-tap navigates INTO the folder. */
     fun navigateIntoDir(entry: WorkspaceEntry) {
         if (!entry.isDirectory) return
         val root = preferences.value.activeTreeUri ?: entry.uriString
@@ -368,7 +547,6 @@ class WorkbenchViewModel(
         refreshExplorer(rootUri = root, currentUri = entry.uriString)
     }
 
-    /** Returns true if navigated UP one folder; false if already at workspace root. */
     fun navigateExplorerUp(): Boolean {
         val root = preferences.value.activeTreeUri ?: return false
         val cur = _uiState.value.explorerCurrentUri ?: return false
@@ -461,7 +639,6 @@ class WorkbenchViewModel(
         refreshExplorer()
     }
 
-    /** Creates file/folder inside the CURRENTLY OPEN Explorer folder (supports `pages/sub.html`). */
     fun createItem(rawPath: String, isDir: Boolean, openAfter: Boolean = true) = viewModelScope.launch {
         val parentDir = _uiState.value.explorerCurrentUri
             ?: preferences.value.activeTreeUri
@@ -501,7 +678,11 @@ class WorkbenchViewModel(
     fun deleteEntries(uris: List<String>) = viewModelScope.launch {
         var deleted = 0
         for (u in uris) {
-            if (repo.deleteEntry(u)) deleted++
+            if (repo.deleteEntry(u)) {
+                deleted++
+                draftStore.deleteDraft(u)
+                prefs.removeRecentFile(u)
+            }
         }
         _uiState.update { s ->
             s.copy(
@@ -517,6 +698,7 @@ class WorkbenchViewModel(
     }
 
     fun createUntitledTab(languageLabel: String = "TEXT"): OpenTab {
+        syncActiveTabFromEditor()
         val n = untitledSeq++
         val tab = OpenTab(
             uriString = "untitled://Untitled-$n",
@@ -546,6 +728,7 @@ class WorkbenchViewModel(
     }
 
     fun saveUntitledTab(tabUri: String, rawRelativePath: String, durable: Boolean = true) = viewModelScope.launch {
+        syncActiveTabFromEditor()
         val tab = _uiState.value.openTabs.firstOrNull { it.uriString == tabUri && it.isUntitled } ?: return@launch
         val targetRoot = _uiState.value.explorerCurrentUri
             ?: preferences.value.activeTreeUri
@@ -561,12 +744,18 @@ class WorkbenchViewModel(
             toast("Failed saving ${created.name}")
             return@launch
         }
+        draftStore.deleteDraft(tabUri)
+        val (mtime, size) = withContext(Dispatchers.IO) { repo.statFile(created.uriString) }
+        val lang = repo.languageLabelFor(created.name)
         val updatedTab = tab.copy(
             uriString = created.uriString,
             title = created.name,
-            languageLabel = repo.languageLabelFor(created.name),
+            languageLabel = lang,
             isModified = false,
             isUntitled = false,
+            baseLastModified = mtime,
+            baseSizeBytes = size,
+            externalRevision = tab.externalRevision + 1,
         )
         _uiState.update { s ->
             s.copy(
@@ -575,12 +764,14 @@ class WorkbenchViewModel(
                 statusMessage = "Saved ${created.name}",
             )
         }
+        prefs.upsertRecentFile(RecentFile(created.uriString, created.name, lang))
         scheduleJsonCheck(updatedTab)
         persistSession()
         refreshExplorer()
     }
 
     fun openFile(uriString: String, setActive: Boolean = true, jumpTo: Pair<Int, Int>? = null) = viewModelScope.launch {
+        syncActiveTabFromEditor()
         val existing = _uiState.value.openTabs.firstOrNull { it.uriString == uriString }
         if (existing != null) {
             if (setActive) {
@@ -590,31 +781,48 @@ class WorkbenchViewModel(
             }
             return@launch
         }
+        val exists = withContext(Dispatchers.IO) { repo.uriExistsReadable(uriString) }
+        if (!exists) {
+            prefs.removeRecentFile(uriString)
+            toast("File no longer exists")
+            return@launch
+        }
         val name = repo.resolveDisplayName(uriString)
         val fileClass = core.classifyPath(name)
         if (fileClass == FileClass.EXTENSION_PKG) {
             inspectExtensionUri(uriString)
             return@launch
         }
+        val (mtime, size) = withContext(Dispatchers.IO) { repo.statFile(uriString) }
         val bytes = repo.readBytes(uriString)
         val binary = fileClass == FileClass.BINARY || fileClass == FileClass.ARCHIVE || repo.isLikelyBinary(bytes)
+        val text = if (binary) "" else bytes.toString(Charsets.UTF_8)
+        val largeGuard = !binary && bytes.size >= LARGE_GUARD_BYTES
+        val lang = repo.languageLabelFor(name)
         val tab = OpenTab(
             uriString = uriString,
             title = name,
-            languageLabel = repo.languageLabelFor(name),
-            content = if (binary) "" else bytes.toString(Charsets.UTF_8),
+            languageLabel = lang,
+            content = text,
             isModified = false,
             lineEnding = if (binary) LineEnding.LF else repo.detectLineEnding(bytes),
             isReadOnlyBinary = binary,
             isUntitled = false,
+            baseLastModified = mtime,
+            baseSizeBytes = size,
+            isLargeFileGuard = largeGuard,
         )
         _uiState.update { s ->
             s.copy(
                 openTabs = s.openTabs + tab,
                 activeTabUri = if (setActive || s.activeTabUri == null) uriString else s.activeTabUri,
                 pendingJump = if (setActive) jumpTo else s.pendingJump,
+                statusMessage = if (largeGuard && setActive) {
+                    "Large file (${bytes.size / 1024} KiB): live checks/identifiers paused"
+                } else s.statusMessage,
             )
         }
+        prefs.upsertRecentFile(RecentFile(uriString, name, lang))
         if (setActive) scheduleJsonCheck(tab)
         persistSession()
     }
@@ -638,61 +846,131 @@ class WorkbenchViewModel(
     }
 
     fun selectTab(uriString: String) {
+        syncActiveTabFromEditor()
         _uiState.update { it.copy(activeTabUri = uriString) }
         _uiState.value.openTabs.firstOrNull { it.uriString == uriString }?.let { scheduleJsonCheck(it) }
         persistSession()
     }
 
     fun closeTab(uriString: String) {
+        val wasActive = _uiState.value.activeTabUri == uriString
+        if (!wasActive) syncActiveTabFromEditor()
         _uiState.update { s ->
             val next = s.openTabs.filterNot { it.uriString == uriString }
             val nextActive = if (s.activeTabUri == uriString) next.lastOrNull()?.uriString else s.activeTabUri
             s.copy(openTabs = next, activeTabUri = nextActive, activeJsonDiag = if (nextActive == null) null else s.activeJsonDiag)
         }
+        viewModelScope.launch { draftStore.deleteDraft(uriString) }
         persistSession()
     }
 
     fun closeOtherTabs(keepUri: String) {
+        val dropped = _uiState.value.openTabs.filterNot { it.uriString == keepUri }.map { it.uriString }
         _uiState.update { s ->
             s.copy(openTabs = s.openTabs.filter { it.uriString == keepUri }, activeTabUri = keepUri)
         }
+        viewModelScope.launch { dropped.forEach { draftStore.deleteDraft(it) } }
         persistSession()
     }
 
     fun closeSavedTabs() {
+        val dropped = _uiState.value.openTabs.filterNot { it.isModified || it.isUntitled }.map { it.uriString }
         _uiState.update { s ->
             val next = s.openTabs.filter { it.isModified || it.isUntitled }
             val nextActive = if (next.any { it.uriString == s.activeTabUri }) s.activeTabUri else next.lastOrNull()?.uriString
             s.copy(openTabs = next, activeTabUri = nextActive)
         }
+        viewModelScope.launch { dropped.forEach { draftStore.deleteDraft(it) } }
         persistSession()
     }
 
-    fun onActiveContentChanged(newText: String) {
-        val activeUri = _uiState.value.activeTabUri ?: return
-        var updatedTab: OpenTab? = null
-        _uiState.update { s ->
-            val next = s.openTabs.map { t ->
-                if (t.uriString == activeUri && t.content != newText) {
-                    t.copy(content = newText, isModified = true).also { updatedTab = it }
-                } else t
+    /** Marks the active tab dirty without calling `text.toString()` on every keystroke! */
+    fun onActiveContentDirty(tabUri: String) {
+        val cur = _uiState.value.openTabs.firstOrNull { it.uriString == tabUri } ?: return
+        if (!cur.isModified) {
+            _uiState.update { s ->
+                s.copy(
+                    openTabs = s.openTabs.map { t ->
+                        if (t.uriString == tabUri) t.copy(isModified = true) else t
+                    },
+                )
             }
-            s.copy(openTabs = next)
         }
-        updatedTab?.let { tab ->
-            scheduleJsonCheck(tab)
-            if (preferences.value.autoSave && !tab.isUntitled) {
-                autoSaveJob?.cancel()
-                autoSaveJob = viewModelScope.launch {
-                    delay(1_200L)
-                    saveActiveTab(durable = false)
+        // Debounced draft save (pulls snapshot lazily once typing pauses for 800ms)
+        draftFlushJob?.cancel()
+        draftFlushJob = viewModelScope.launch {
+            delay(800L)
+            flushActiveDraftInternal(tabUri)
+        }
+        if (cur.languageLabel == "JSON" && !cur.isLargeFileGuard) {
+            jsonCheckJob?.cancel()
+            jsonCheckJob = viewModelScope.launch {
+                delay(450L)
+                val snap = if (_uiState.value.activeTabUri == tabUri) syncActiveTabFromEditor() else cur.content
+                if (snap == null || snap.length >= LARGE_GUARD_CHARS) return@launch
+                val diag = withContext(Dispatchers.Default) {
+                    core.validateJson(snap.toByteArray(Charsets.UTF_8))
+                }
+                if (_uiState.value.activeTabUri == tabUri) {
+                    _uiState.update { it.copy(activeJsonDiag = diag) }
+                }
+            }
+        }
+        if (preferences.value.autoSave && !cur.isUntitled) {
+            autoSaveJob?.cancel()
+            autoSaveJob = viewModelScope.launch {
+                delay(1_200L)
+                saveActiveTab(durable = false)
+            }
+        }
+    }
+
+    fun flushDirtyDraftsNow() {
+        val activeSnap = syncActiveTabFromEditor()
+        val tabsSnapshot = _uiState.value.openTabs
+        val activeUri = _uiState.value.activeTabUri
+        viewModelScope.launch {
+            for (t in tabsSnapshot) {
+                if (t.isReadOnlyBinary) continue
+                val content = if (t.uriString == activeUri && activeSnap != null) activeSnap else t.content
+                if (t.isModified || (t.isUntitled && content.isNotEmpty())) {
+                    draftStore.saveDraft(
+                        uriString = t.uriString,
+                        title = t.title,
+                        languageLabel = t.languageLabel,
+                        lineEnding = t.lineEnding,
+                        isUntitled = t.isUntitled,
+                        baseLastModified = t.baseLastModified,
+                        baseSizeBytes = t.baseSizeBytes,
+                        content = content,
+                    )
                 }
             }
         }
     }
 
+    private suspend fun flushActiveDraftInternal(tabUri: String) {
+        val snap = if (_uiState.value.activeTabUri == tabUri) syncActiveTabFromEditor() else null
+        val tab = _uiState.value.openTabs.firstOrNull { it.uriString == tabUri } ?: return
+        val content = snap ?: tab.content
+        if (tab.isModified || (tab.isUntitled && content.isNotEmpty())) {
+            draftStore.saveDraft(
+                uriString = tab.uriString,
+                title = tab.title,
+                languageLabel = tab.languageLabel,
+                lineEnding = tab.lineEnding,
+                isUntitled = tab.isUntitled,
+                baseLastModified = tab.baseLastModified,
+                baseSizeBytes = tab.baseSizeBytes,
+                content = content,
+            )
+        }
+    }
+
     fun onCursorChanged(line: Int, col: Int) {
         val activeUri = _uiState.value.activeTabUri ?: return
+        val cur = _uiState.value.openTabs.firstOrNull { it.uriString == activeUri } ?: return
+        if (cur.cursorLine == line && cur.cursorColumn == col) return
         _uiState.update { s ->
             s.copy(
                 openTabs = s.openTabs.map { t ->
@@ -703,20 +981,28 @@ class WorkbenchViewModel(
     }
 
     fun formatActiveJson() = viewModelScope.launch {
+        val live = syncActiveTabFromEditor()
         val activeUri = _uiState.value.activeTabUri ?: return@launch
         val tab = _uiState.value.openTabs.firstOrNull { it.uriString == activeUri } ?: return@launch
         if (tab.languageLabel != "JSON") {
             toast("Built-in format supports JSON (use .csext for more)")
             return@launch
         }
+        val text = live ?: tab.content
         val formatted = withContext(Dispatchers.Default) {
-            core.formatJson(tab.content.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)
+            core.formatJson(text.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)
         }
         if (formatted != null) {
             _uiState.update { s ->
                 s.copy(
                     openTabs = s.openTabs.map { t ->
-                        if (t.uriString == activeUri) t.copy(content = formatted, isModified = true) else t
+                        if (t.uriString == activeUri) {
+                            t.copy(
+                                content = formatted,
+                                isModified = true,
+                                externalRevision = t.externalRevision + 1,
+                            )
+                        } else t
                     },
                     activeJsonDiag = JsonDiagnostic(ok = true),
                     statusMessage = "Formatted JSON (cscode-core)",
@@ -727,14 +1013,15 @@ class WorkbenchViewModel(
         }
     }
 
-    /** Returns false if active tab is Untitled and caller should open Save dialog. */
     fun saveActiveTab(durable: Boolean = true): Boolean {
+        val live = syncActiveTabFromEditor()
         val activeUri = _uiState.value.activeTabUri ?: return true
         val tab = _uiState.value.openTabs.firstOrNull { it.uriString == activeUri } ?: return true
         if (tab.isUntitled) return false
         if (tab.isReadOnlyBinary) return true
         viewModelScope.launch {
-            var textToWrite = tab.content
+            var textToWrite = live ?: tab.content
+            var formattedChanged = false
             if (preferences.value.formatOnSave) {
                 val p = preferences.value
                 val extFmt = if (p.wasmExecutionEnabled) {
@@ -750,14 +1037,20 @@ class WorkbenchViewModel(
                         fuelMillions = p.wasmFuelMillions,
                     )
                     if (res.ok && res.output.isNotEmpty()) {
+                        formattedChanged = res.output != textToWrite
                         textToWrite = res.output
-                    } else if (tab.languageLabel == "JSON") {
-                        core.formatJson(textToWrite.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)?.let {
-                            textToWrite = it
+                    } else if (!res.ok) {
+                        recordExtError(extFmt.first, res.error)
+                        if (tab.languageLabel == "JSON") {
+                            core.formatJson(textToWrite.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)?.let {
+                                formattedChanged = it != textToWrite
+                                textToWrite = it
+                            }
                         }
                     }
                 } else if (tab.languageLabel == "JSON") {
                     core.formatJson(textToWrite.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)?.let {
+                        formattedChanged = it != textToWrite
                         textToWrite = it
                     }
                 }
@@ -768,10 +1061,20 @@ class WorkbenchViewModel(
             }
             val ok = repo.writeBytes(activeUri, bytes, durable = durable)
             if (ok) {
+                draftStore.deleteDraft(activeUri)
+                val (mtime, size) = withContext(Dispatchers.IO) { repo.statFile(activeUri) }
                 _uiState.update { s ->
                     s.copy(
                         openTabs = s.openTabs.map { t ->
-                            if (t.uriString == activeUri) t.copy(content = textToWrite, isModified = false) else t
+                            if (t.uriString == activeUri) {
+                                t.copy(
+                                    content = textToWrite,
+                                    isModified = false,
+                                    baseLastModified = mtime,
+                                    baseSizeBytes = size,
+                                    externalRevision = if (formattedChanged) t.externalRevision + 1 else t.externalRevision,
+                                )
+                            } else t
                         },
                         statusMessage = "Saved ${tab.title}",
                     )
@@ -784,6 +1087,7 @@ class WorkbenchViewModel(
     }
 
     fun saveAllTabs() = viewModelScope.launch {
+        syncActiveTabFromEditor()
         val dirty = _uiState.value.openTabs.filter { it.isModified && !it.isReadOnlyBinary && !it.isUntitled }
         var saved = 0
         for (tab in dirty) {
@@ -791,7 +1095,10 @@ class WorkbenchViewModel(
             if (core.isNativeLinked) {
                 bytes = core.convertEol(bytes, targetCrlf = tab.lineEnding == LineEnding.CRLF)
             }
-            if (repo.writeBytes(tab.uriString, bytes, durable = true)) saved++
+            if (repo.writeBytes(tab.uriString, bytes, durable = true)) {
+                saved++
+                draftStore.deleteDraft(tab.uriString)
+            }
         }
         _uiState.update { s ->
             s.copy(
@@ -930,6 +1237,19 @@ class WorkbenchViewModel(
         }
     }
 
+    fun runSandboxSelfTest() = viewModelScope.launch {
+        val p = preferences.value
+        val result = withContext(Dispatchers.IO) {
+            WamrRuntimeBridge.runSandboxSelfTest(appContext, p.wasmMemoryCapMb, p.wasmFuelMillions)
+        }
+        _uiState.update { it.copy(selfTestResult = result, statusMessage = result.summary) }
+        addConsoleLog(
+            level = if (result.ok) ConsoleLevel.INFO else ConsoleLevel.ERROR,
+            message = result.summary + " — " + result.checks.joinToString(" | "),
+            source = "WAMR",
+        )
+    }
+
     fun requestToggleExtension(ext: InstalledExtension, enable: Boolean) {
         if (enable && !ext.permissionsApproved) {
             _uiState.update { it.copy(pendingConsentExt = ext) }
@@ -967,6 +1287,7 @@ class WorkbenchViewModel(
     fun probeExtensionApi(ext: InstalledExtension) = viewModelScope.launch {
         val p = preferences.value
         val res = extManager.probeApiVersion(ext, p.wasmExecutionEnabled, p.wasmMemoryCapMb, p.wasmFuelMillions)
+        if (!res.ok) recordExtError(ext, res.error)
         val updated = _uiState.value.installedExtensions.map { item ->
             if (item.id == ext.id) {
                 if (res.ok) item.copy(lastApiVersion = res.output.toIntOrNull(), lastError = null)
@@ -981,11 +1302,23 @@ class WorkbenchViewModel(
         }
     }
 
+    private fun recordExtError(ext: InstalledExtension, errorMsg: String) {
+        addConsoleLog(ConsoleLevel.ERROR, errorMsg, ext.name)
+        _uiState.update { s ->
+            s.copy(
+                installedExtensions = s.installedExtensions.map { item ->
+                    if (item.id == ext.id) item.copy(lastError = errorMsg) else item
+                },
+            )
+        }
+    }
+
     fun runExtensionCommand(ext: InstalledExtension, cmd: ExtCommandSpec) = viewModelScope.launch {
         if (cmd.handler.isBlank()) {
             toast("Command '${cmd.title}' has no WASM handler")
             return@launch
         }
+        val live = syncActiveTabFromEditor()
         val activeUri = _uiState.value.activeTabUri
         val tab = _uiState.value.openTabs.firstOrNull { it.uriString == activeUri }
         if (tab == null) {
@@ -993,17 +1326,27 @@ class WorkbenchViewModel(
             return@launch
         }
         val p = preferences.value
+        val input = live ?: tab.content
         val res = extManager.executeDocHandler(
             ext = ext,
             handlerName = cmd.handler,
-            inputUtf8 = tab.content.toByteArray(Charsets.UTF_8),
+            inputUtf8 = input.toByteArray(Charsets.UTF_8),
             wasmEnabled = p.wasmExecutionEnabled,
             memoryCapMb = p.wasmMemoryCapMb,
             fuelMillions = p.wasmFuelMillions,
         )
         if (!res.ok) {
-            toast("${ext.name}: ${res.error}")
+            recordExtError(ext, "${cmd.title}: ${res.error}")
+            toast("${ext.name}: ${res.errorLabel.ifBlank { res.error }}")
             return@launch
+        }
+        // Clear stale error after a clean run
+        _uiState.update { s ->
+            s.copy(
+                installedExtensions = s.installedExtensions.map { item ->
+                    if (item.id == ext.id) item.copy(lastError = null) else item
+                },
+            )
         }
         if (cmd.handler.contains("lint", ignoreCase = true) || cmd.id.contains("lint", ignoreCase = true)) {
             val raw = res.output
@@ -1030,7 +1373,13 @@ class WorkbenchViewModel(
             _uiState.update { s ->
                 s.copy(
                     openTabs = s.openTabs.map { t ->
-                        if (t.uriString == tab.uriString) t.copy(content = res.output, isModified = true) else t
+                        if (t.uriString == tab.uriString) {
+                            t.copy(
+                                content = res.output,
+                                isModified = true,
+                                externalRevision = t.externalRevision + 1,
+                            )
+                        } else t
                     },
                     statusMessage = "Ran ${cmd.title} (WAMR)",
                 )
@@ -1041,7 +1390,7 @@ class WorkbenchViewModel(
 
     private fun scheduleJsonCheck(tab: OpenTab) {
         jsonCheckJob?.cancel()
-        if (tab.languageLabel != "JSON") {
+        if (tab.languageLabel != "JSON" || tab.isLargeFileGuard) {
             _uiState.update { it.copy(activeJsonDiag = null) }
             return
         }
@@ -1064,15 +1413,21 @@ class WorkbenchViewModel(
     fun showToast(msg: String) = toast(msg)
     private fun toast(msg: String) = _uiState.update { it.copy(statusMessage = msg) }
 
+    companion object {
+        const val LARGE_GUARD_CHARS = 512 * 1024
+        const val LARGE_GUARD_BYTES = 512 * 1024
+    }
+
     class Factory(
         private val appContext: Context,
         private val core: EditorCoreDriver,
         private val prefs: PreferencesStore,
         private val repo: WorkspaceRepository,
         private val extManager: ExtensionManager,
+        private val draftStore: DraftStore,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            WorkbenchViewModel(appContext.applicationContext, core, prefs, repo, extManager) as T
+            WorkbenchViewModel(appContext.applicationContext, core, prefs, repo, extManager, draftStore) as T
     }
 }

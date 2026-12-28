@@ -47,9 +47,7 @@ class WorkspaceRepository(
                         isHidden = f.name.startsWith("."),
                         fileClass = if (f.isDirectory) FileClass.TEXT else core.classifyPath(f.name),
                         depth = depth,
-                        childCount = if (f.isDirectory) {
-                            f.listFiles()?.count { includeHidden || !it.name.startsWith(".") } ?: 0
-                        } else -1,
+                        childCount = -1,
                     )
                 }
         }
@@ -367,8 +365,7 @@ class WorkspaceRepository(
                 ConflictPolicy.KEEP_BOTH -> uniqueName(destDirUriString, targetName)
                 ConflictPolicy.OVERWRITE -> {
                     if (!isDir && !existing.isDirectory) {
-                        val bytes = readBytes(srcUriString)
-                        return Pair(writeBytes(existing.uriString, bytes, durable = false), false)
+                        return Pair(streamCopyUri(srcUriString, existing.uriString), false)
                     }
                     targetName
                 }
@@ -388,9 +385,80 @@ class WorkspaceRepository(
             val dstFile = findChildByName(destDirUriString, finalName)
                 ?: createEntry(destDirUriString, finalName, isDir = false)
                 ?: return Pair(false, false)
-            val bytes = readBytes(srcUriString)
-            return Pair(writeBytes(dstFile.uriString, bytes, durable = false), false)
+            return Pair(streamCopyUri(srcUriString, dstFile.uriString), false)
         }
+    }
+
+    /** Streams bytes in 64 KiB chunks so large copy/paste operations never buffer whole files in RAM. */
+    private suspend fun streamCopyUri(srcUriString: String, dstUriString: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val srcUri = Uri.parse(srcUriString)
+            val dstUri = Uri.parse(dstUriString)
+            runCatching {
+                val ins = if (srcUri.scheme == "file") {
+                    File(srcUri.path ?: return@runCatching false).inputStream()
+                } else {
+                    context.contentResolver.openInputStream(srcUri) ?: return@runCatching false
+                }
+                ins.use { input ->
+                    if (dstUri.scheme == "file") {
+                        val dst = File(dstUri.path ?: return@runCatching false)
+                        val tmp = File(dst.parentFile, ".${dst.name}.cscode.tmp")
+                        FileOutputStream(tmp).use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val r = input.read(buf)
+                                if (r <= 0) break
+                                out.write(buf, 0, r)
+                            }
+                        }
+                        if (!tmp.renameTo(dst)) {
+                            tmp.copyTo(dst, overwrite = true)
+                            tmp.delete()
+                        }
+                        true
+                    } else {
+                        val out = context.contentResolver.openOutputStream(dstUri, "wt")
+                            ?: return@runCatching false
+                        out.use { output ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val r = input.read(buf)
+                                if (r <= 0) break
+                                output.write(buf, 0, r)
+                            }
+                            output.flush()
+                        }
+                        true
+                    }
+                }
+            }.getOrDefault(false)
+        }
+
+    fun statFile(uriString: String): Pair<Long, Long> {
+        val uri = Uri.parse(uriString)
+        return runCatching {
+            if (uri.scheme == "file") {
+                val f = File(uri.path ?: return@runCatching 0L to -1L)
+                if (!f.exists()) 0L to -1L else f.lastModified() to f.length()
+            } else {
+                val doc = DocumentFile.fromSingleUri(context, uri) ?: return@runCatching 0L to -1L
+                doc.lastModified() to doc.length()
+            }
+        }.getOrDefault(0L to -1L)
+    }
+
+    fun uriExistsReadable(uriString: String): Boolean {
+        if (uriString.startsWith("untitled://")) return true
+        val uri = Uri.parse(uriString)
+        return runCatching {
+            if (uri.scheme == "file") {
+                val f = File(uri.path ?: return@runCatching false)
+                f.exists() && f.isFile && f.canRead()
+            } else {
+                DocumentFile.fromSingleUri(context, uri)?.exists() == true
+            }
+        }.getOrDefault(false)
     }
 
     private suspend fun findChildByName(dirUriString: String, name: String): WorkspaceEntry? =

@@ -53,7 +53,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "FAIL: ext_api_version rc=%d api_ver=%d err=%s\n", rc, api_ver, err);
         return 1;
     }
-    printf("PASS [1/5] ext_api_version -> %d\n", api_ver);
+    printf("PASS [1/6] ext_api_version -> %d\n", api_ver);
 
     /* 2. ext_format_json formats minified JSON cleanly */
     const char *minified = "{\"name\":\"CS Code\",\"items\":[1,2,3]}";
@@ -67,7 +67,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "FAIL: ext_format_json rc=%d plugin_rc=%d out=%s err=%s\n", rc, plugin_rc, (char *)out, err);
         return 1;
     }
-    printf("PASS [2/5] ext_format_json -> %zu bytes formatted\n", out_written);
+    printf("PASS [2/6] ext_format_json -> %zu bytes formatted\n", out_written);
 
     /* 3. ext_minify_json minifies formatted JSON cleanly */
     size_t fmt_len = out_written;
@@ -84,7 +84,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "FAIL: ext_minify_json rc=%d plugin_rc=%d out=%s err=%s\n", rc, plugin_rc, (char *)out, err);
         return 1;
     }
-    printf("PASS [3/5] ext_minify_json -> %zu bytes (was %zu)\n", out_written, fmt_len);
+    printf("PASS [3/6] ext_minify_json -> %zu bytes (was %zu)\n", out_written, fmt_len);
 
     /* 4. ext_lint_json accepts valid JSON and rejects invalid JSON with ERR\tline\tcol */
     memset(out, 0, sizeof(out));
@@ -108,7 +108,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "FAIL: ext_lint_json(bad) rc=%d plugin_rc=%d out=%s err=%s\n", rc, plugin_rc, (char *)out, err);
         return 1;
     }
-    printf("PASS [4/5] ext_lint_json -> valid='OK', invalid='%s'\n", (char *)out);
+    printf("PASS [4/6] ext_lint_json -> valid='OK', invalid='%s'\n", (char *)out);
 
     /* 5. Instruction metering budget cleanly traps an over-budget call without crashing host */
     memset(err, 0, sizeof(err));

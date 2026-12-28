@@ -17,7 +17,9 @@ import java.util.zip.ZipInputStream
 /**
  * Manages installed `.csext` extensions in app-private storage (`filesDir/extensions/<id>/`).
  * - Validates every archive via Blood `cscode_validate_csext_file` BEFORE extraction.
- * - Defense-in-depth extraction rejects zip-slip, absolute paths, backslashes, duplicates, and bombs.
+ * - Transactional swap: validates & parses `manifest.json` in `.staging` first, moves any
+ *   existing install to `.bak`, swaps atomically, writes `installed.json` atomically, and
+ *   rolls back from `.bak` on any failure. Cleans orphan `.staging` / `.bak` on startup.
  * - Newly installed extensions stay disabled until the user explicitly approves permissions.
  */
 class ExtensionManager(
@@ -31,7 +33,18 @@ class ExtensionManager(
         context.assets.open(DEMO_ASSET_PATH).use { true }
     }.getOrDefault(false)
 
+    private fun cleanupOrphans() {
+        rootDir.listFiles()?.forEach { child ->
+            if (child.isDirectory && (child.name.endsWith(".staging") || child.name.endsWith(".bak"))) {
+                runCatching { child.deleteRecursively() }
+            }
+        }
+        val staleTmp = File(rootDir, "installed.json.tmp")
+        if (staleTmp.exists()) runCatching { staleTmp.delete() }
+    }
+
     suspend fun loadInstalled(): List<InstalledExtension> = withContext(Dispatchers.IO) {
+        cleanupOrphans()
         if (!indexFile.exists()) return@withContext emptyList()
         runCatching {
             val arr = JSONArray(indexFile.readText(Charsets.UTF_8))
@@ -67,7 +80,10 @@ class ExtensionManager(
                 if (!summary.ok) {
                     return@withContext null to "Rejected by cscode-core: ${summary.errorMessage}"
                 }
+
                 val staging = File(rootDir, "${summary.id}.staging")
+                val backup = File(rootDir, "${summary.id}.bak")
+                val targetDir = File(rootDir, summary.id)
                 if (staging.exists()) staging.deleteRecursively()
                 staging.mkdirs()
 
@@ -77,30 +93,78 @@ class ExtensionManager(
                     return@withContext null to "Extraction blocked: $extractErr"
                 }
 
+                // Validate & parse manifest strictly inside staging BEFORE touching targetDir!
                 val manifestFile = File(staging, "manifest.json")
                 if (!manifestFile.exists()) {
                     staging.deleteRecursively()
                     return@withContext null to "Missing manifest.json after extraction"
                 }
-                val rawManifest = manifestFile.readText(Charsets.UTF_8)
-                val targetDir = File(rootDir, summary.id)
-                WamrRuntimeBridge.evict(summary.id)
-                if (targetDir.exists()) targetDir.deleteRecursively()
-                if (!staging.renameTo(targetDir)) {
-                    staging.copyRecursively(targetDir, overwrite = true)
+                val rawManifest = runCatching { manifestFile.readText(Charsets.UTF_8) }.getOrElse {
                     staging.deleteRecursively()
+                    return@withContext null to "Unreadable manifest.json: ${it.message}"
                 }
-                val ext = parseManifestObject(rawManifest, targetDir)
-                    ?: return@withContext null to "Failed to parse validated manifest.json"
+                val stagedParsed = parseManifestObject(rawManifest, staging)
+                if (stagedParsed == null) {
+                    staging.deleteRecursively()
+                    return@withContext null to "Failed to parse validated manifest.json"
+                }
+
+                val prevList = loadInstalled()
+                WamrRuntimeBridge.evict(summary.id)
+
+                if (backup.exists()) backup.deleteRecursively()
+                val hadExisting = targetDir.exists()
+                if (hadExisting && !targetDir.renameTo(backup)) {
+                    staging.deleteRecursively()
+                    return@withContext null to "Could not back up existing extension before swap"
+                }
+
+                val swapped = runCatching {
+                    if (staging.renameTo(targetDir)) {
+                        true
+                    } else {
+                        staging.copyRecursively(targetDir, overwrite = true)
+                        staging.deleteRecursively()
+                        true
+                    }
+                }.getOrDefault(false)
+
+                if (!swapped) {
+                    rollbackSwap(targetDir, backup, hadExisting)
+                    staging.deleteRecursively()
+                    return@withContext null to "Atomic install swap failed (previous extension restored)"
+                }
+
                 // Never auto-enable newly installed extensions.
-                val fresh = ext.copy(enabled = false, permissionsApproved = false)
-                val current = loadInstalled().filterNot { it.id == fresh.id } + fresh
-                saveIndex(current)
+                val fresh = stagedParsed.copy(
+                    installDirPath = targetDir.absolutePath,
+                    enabled = false,
+                    permissionsApproved = false,
+                )
+                val nextIndex = prevList.filterNot { it.id == fresh.id } + fresh
+                val indexSaved = runCatching { saveIndex(nextIndex) }.isSuccess
+                if (!indexSaved) {
+                    rollbackSwap(targetDir, backup, hadExisting)
+                    return@withContext null to "Failed updating extension index (previous extension restored)"
+                }
+                if (backup.exists()) runCatching { backup.deleteRecursively() }
                 fresh to "Installed ${fresh.name} v${fresh.version} — review permissions to enable"
             } finally {
                 tmpFile.delete()
             }
         }
+
+    private fun rollbackSwap(targetDir: File, backup: File, hadExisting: Boolean) {
+        runCatching {
+            if (targetDir.exists()) targetDir.deleteRecursively()
+            if (hadExisting && backup.exists()) {
+                if (!backup.renameTo(targetDir)) {
+                    backup.copyRecursively(targetDir, overwrite = true)
+                    backup.deleteRecursively()
+                }
+            }
+        }
+    }
 
     suspend fun installBundledDemo(): Pair<InstalledExtension?, String> = withContext(Dispatchers.IO) {
         val bytes = runCatching {
@@ -117,6 +181,7 @@ class ExtensionManager(
                     item.copy(
                         enabled = enabled,
                         permissionsApproved = approved ?: item.permissionsApproved,
+                        lastError = if (enabled) null else item.lastError,
                     )
                 } else item
             }
@@ -166,9 +231,9 @@ class ExtensionManager(
         memoryCapMb: Int,
         fuelMillions: Int,
     ): ExtensionCallResult = withContext(Dispatchers.IO) {
-        if (!wasmEnabled) return@withContext ExtensionCallResult(ok = false, error = "WASM extensions disabled in Settings")
-        if (!ext.enabled || !ext.permissionsApproved) return@withContext ExtensionCallResult(ok = false, error = "Extension is disabled or awaiting consent")
-        val wasmFile = resolveWasmFile(ext) ?: return@withContext ExtensionCallResult(ok = false, error = "No .wasm entry in extension")
+        if (!wasmEnabled) return@withContext ExtensionCallResult(ok = false, errorLabel = "Disabled", error = "WASM extensions disabled in Settings")
+        if (!ext.enabled || !ext.permissionsApproved) return@withContext ExtensionCallResult(ok = false, errorLabel = "Consent required", error = "Extension is disabled or awaiting consent")
+        val wasmFile = resolveWasmFile(ext) ?: return@withContext ExtensionCallResult(ok = false, errorLabel = "Missing WASM", error = "No .wasm entry in extension")
         WamrRuntimeBridge.callApiVersion(ext.id, wasmFile.readBytes(), memoryCapMb, fuelMillions)
     }
 
@@ -180,9 +245,9 @@ class ExtensionManager(
         memoryCapMb: Int,
         fuelMillions: Int,
     ): ExtensionCallResult = withContext(Dispatchers.IO) {
-        if (!wasmEnabled) return@withContext ExtensionCallResult(ok = false, error = "WASM extensions disabled in Settings")
-        if (!ext.enabled || !ext.permissionsApproved) return@withContext ExtensionCallResult(ok = false, error = "Extension is disabled or awaiting consent")
-        val wasmFile = resolveWasmFile(ext) ?: return@withContext ExtensionCallResult(ok = false, error = "No .wasm entry in extension")
+        if (!wasmEnabled) return@withContext ExtensionCallResult(ok = false, errorLabel = "Disabled", error = "WASM extensions disabled in Settings")
+        if (!ext.enabled || !ext.permissionsApproved) return@withContext ExtensionCallResult(ok = false, errorLabel = "Consent required", error = "Extension is disabled or awaiting consent")
+        val wasmFile = resolveWasmFile(ext) ?: return@withContext ExtensionCallResult(ok = false, errorLabel = "Missing WASM", error = "No .wasm entry in extension")
         WamrRuntimeBridge.callDocumentFn(
             extId = ext.id,
             wasmBytes = wasmFile.readBytes(),
@@ -324,7 +389,10 @@ class ExtensionManager(
             )
         }
         val tmp = File(rootDir, "installed.json.tmp")
-        tmp.writeText(arr.toString(2), Charsets.UTF_8)
+        FileOutputStream(tmp).use { out ->
+            out.write(arr.toString(2).toByteArray(Charsets.UTF_8))
+            out.fd.sync()
+        }
         if (!tmp.renameTo(indexFile)) {
             tmp.copyTo(indexFile, overwrite = true)
             tmp.delete()

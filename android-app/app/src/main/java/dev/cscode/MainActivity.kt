@@ -62,7 +62,7 @@ import kotlinx.coroutines.delay
 class MainActivity : ComponentActivity() {
     private val viewModel: WorkbenchViewModel by viewModels {
         val app = application as CSCodeApp
-        WorkbenchViewModel.Factory(app, app.coreDriver, app.prefsStore, app.workspaceRepo, app.extensionManager)
+        WorkbenchViewModel.Factory(app, app.coreDriver, app.prefsStore, app.workspaceRepo, app.extensionManager, app.draftStore)
     }
 
     private var paletteOpenCallback: (() -> Unit)? = null
@@ -70,6 +70,11 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshStorageStatus()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.flushDirtyDraftsNow()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -93,7 +98,6 @@ class MainActivity : ComponentActivity() {
             var saveDialogTrigger by remember { mutableLongStateOf(0L) }
             var newProjectTrigger by remember { mutableLongStateOf(0L) }
             var showFullPreview by remember { mutableStateOf(false) }
-            var panelExpanded by remember { mutableStateOf(false) }
             var lastBackMs by remember { mutableLongStateOf(0L) }
 
             paletteOpenCallback = {
@@ -116,8 +120,8 @@ class MainActivity : ComponentActivity() {
                     route == CSRoute.EDITOR && showFullPreview -> {
                         showFullPreview = false
                     }
-                    route == CSRoute.EDITOR && panelExpanded -> {
-                        panelExpanded = false
+                    route == CSRoute.EDITOR && prefs.panelExpanded -> {
+                        viewModel.setPanelExpanded(false)
                     }
                     route == CSRoute.EXPLORER && uiState.multiSelectMode -> {
                         viewModel.clearSelection()
@@ -175,6 +179,7 @@ class MainActivity : ComponentActivity() {
                 uiState.openTabs,
                 uiState.entries,
                 uiState.installedExtensions,
+                prefs.recentFiles,
                 prefs.wordWrap,
                 prefs.themeId,
                 prefs.glassIntensity,
@@ -213,6 +218,22 @@ class MainActivity : ComponentActivity() {
                     add(CommandItem("view_preview", "Open Offline Live Preview", "Panel") { route = CSRoute.EDITOR; showFullPreview = true })
                     add(CommandItem("view_ext", "Manage Extensions (.csext)", "Ext") { route = CSRoute.EXTENSIONS })
                     add(CommandItem("view_settings", "Open Settings", "Prefs") { route = CSRoute.SETTINGS })
+
+                    // Recent files history (max 15, deduplicated, auto-pruned)
+                    prefs.recentFiles.forEach { rf ->
+                        add(
+                            CommandItem(
+                                id = "recent_${rf.uriString.hashCode()}",
+                                title = rf.displayName,
+                                category = "Recent",
+                                subtitle = rf.languageLabel,
+                            ) {
+                                viewModel.openFile(rf.uriString)
+                                showFullPreview = false
+                                route = CSRoute.EDITOR
+                            },
+                        )
+                    }
 
                     // Open files jump
                     uiState.entries.filterNot { it.isDirectory }.take(40).forEach { entry ->
@@ -280,6 +301,7 @@ class MainActivity : ComponentActivity() {
                     AmbientBackdrop(
                         scrimAlpha = prefs.ambientScrim,
                         wallpaperUri = prefs.wallpaperUri,
+                        backdropMotion = prefs.backdropMotion,
                         respectBatterySaver = prefs.respectBatterySaver,
                     )
 
@@ -338,11 +360,14 @@ class MainActivity : ComponentActivity() {
                                         workspaceRootUri = prefs.activeTreeUri,
                                         workspaceQuickFiles = uiState.workspaceQuickFiles,
                                         recentWorkspaces = prefs.recentWorkspaces,
+                                        recentFiles = prefs.recentFiles,
                                         indexHtmlUri = uiState.indexHtmlUri,
                                         repo = viewModel.repo,
                                         jsonDiag = uiState.activeJsonDiag,
                                         pendingJump = uiState.pendingJump,
+                                        pendingDraftConflict = uiState.pendingDraftConflict,
                                         onJumpConsumed = viewModel::clearPendingJump,
+                                        onResolveDraftConflict = viewModel::resolveDraftConflict,
                                         searchQuery = uiState.searchQuery,
                                         searchRegex = uiState.searchRegex,
                                         searchCaseSensitive = uiState.searchCaseSensitive,
@@ -357,9 +382,12 @@ class MainActivity : ComponentActivity() {
                                         externalJumpTrigger = jumpTrigger,
                                         externalSaveDialogTrigger = saveDialogTrigger,
                                         showFullPreview = showFullPreview,
-                                        panelExpanded = panelExpanded,
+                                        panelExpanded = prefs.panelExpanded,
                                         onSetShowFullPreview = { showFullPreview = it },
-                                        onSetPanelExpanded = { panelExpanded = it },
+                                        onSetPanelExpanded = viewModel::setPanelExpanded,
+                                        onSetPanelHeightPreset = viewModel::setPanelHeightPreset,
+                                        bindTextProvider = viewModel::bindActiveTextProvider,
+                                        onSyncBeforePreview = { viewModel.syncActiveTabFromEditor() },
                                         onSelectTab = viewModel::selectTab,
                                         onCloseTab = viewModel::closeTab,
                                         onCloseOthers = viewModel::closeOtherTabs,
@@ -376,7 +404,7 @@ class MainActivity : ComponentActivity() {
                                         onOpenQuickFile = { uri ->
                                             viewModel.openFile(uri, setActive = true)
                                         },
-                                        onContentChanged = viewModel::onActiveContentChanged,
+                                        onContentDirty = viewModel::onActiveContentDirty,
                                         onCursorChanged = viewModel::onCursorChanged,
                                         onFormatJson = viewModel::formatActiveJson,
                                         onSave = {
@@ -482,10 +510,12 @@ class MainActivity : ComponentActivity() {
                                         hasBundledDemo = viewModel.hasBundledDemoExt,
                                         memoryCapMb = prefs.wasmMemoryCapMb,
                                         fuelMillions = prefs.wasmFuelMillions,
+                                        selfTestResult = uiState.selfTestResult,
                                         onPickCsext = {
                                             csextPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
                                         },
                                         onInstallDemo = viewModel::installBundledDemoExtension,
+                                        onRunSelfTest = viewModel::runSandboxSelfTest,
                                         onToggleEnabled = viewModel::requestToggleExtension,
                                         onApproveConsent = viewModel::approveAndEnableExtension,
                                         onDismissConsent = viewModel::dismissConsentDialog,
@@ -501,18 +531,21 @@ class MainActivity : ComponentActivity() {
                                         prefs = prefs,
                                         hasAllFilesAccess = uiState.hasAllFilesAccess,
                                         defaultProjectsRootPath = uiState.defaultProjectsRootPath,
+                                        selfTestResult = uiState.selfTestResult,
                                         onGrantAllFilesAccess = {
                                             StandardStorageProvider.openAllFilesAccessSettings(this@MainActivity)
                                         },
                                         onSetTheme = viewModel::setTheme,
                                         onSetFollowSystem = viewModel::setFollowSystem,
                                         onSetGlass = viewModel::setGlassIntensity,
+                                        onSetBackdropMotion = viewModel::setBackdropMotion,
                                         onSetRespectBattery = viewModel::setRespectBatterySaver,
                                         onSetScrim = viewModel::setAmbientScrim,
                                         onPickWallpaper = { wallpaperPicker.launch(arrayOf("image/*")) },
                                         onClearWallpaper = { viewModel.setWallpaperUri(null) },
                                         onSetFontSize = viewModel::setFontSize,
                                         onSetFontFamily = viewModel::setFontFamily,
+                                        onSetLineSpacing = viewModel::setLineSpacing,
                                         onSetTabSize = viewModel::setTabSize,
                                         onSetInsertSpaces = viewModel::setInsertSpaces,
                                         onSetWordWrap = viewModel::setWordWrap,
@@ -523,6 +556,8 @@ class MainActivity : ComponentActivity() {
                                         onSetBracketHighlight = viewModel::setBracketHighlight,
                                         onSetAutoComplete = viewModel::setAutoCompleteEnabled,
                                         onSetAccessoryBar = viewModel::setShowAccessoryBar,
+                                        onSetAccessoryKeyOrder = viewModel::setAccessoryKeyOrder,
+                                        onResetAccessoryKeys = viewModel::resetAccessoryKeyOrder,
                                         onSetShowHidden = viewModel::toggleShowHidden,
                                         onSetRespectGitignore = viewModel::setRespectGitignore,
                                         onSetConfirmDelete = viewModel::setConfirmDelete,
@@ -534,6 +569,7 @@ class MainActivity : ComponentActivity() {
                                         onRevokeFolder = { uri -> viewModel.revokeTree(this@MainActivity, uri) },
                                         onSetWasmEnabled = viewModel::setWasmEnabled,
                                         onSetWasmLimits = viewModel::setWasmLimits,
+                                        onRunSelfTest = viewModel::runSandboxSelfTest,
                                         onReplayOnboarding = { viewModel.setOnboardingCompleted(false) },
                                     )
                                 }

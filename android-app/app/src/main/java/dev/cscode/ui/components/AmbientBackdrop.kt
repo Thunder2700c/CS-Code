@@ -34,13 +34,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Single shared HazeSource backdrop layer rendering subtle drifting radial light pools
- * (and optional user-picked local wallpaper URI). Zero copyrighted assets committed in repo.
+ * Single shared HazeSource backdrop layer rendering subtle radial light pools
+ * (static by default to stop idle Exynos/Adreno `hazeEffect` GPU churn; optional motion toggle)
+ * and downsampled user-picked local wallpaper URIs. Zero copyrighted assets committed in repo.
  */
 @Composable
 fun AmbientBackdrop(
     scrimAlpha: Float,
     wallpaperUri: String?,
+    backdropMotion: Boolean,
     respectBatterySaver: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -54,7 +56,7 @@ fun AmbientBackdrop(
         pm?.isPowerSaveMode == true
     } else false
 
-    val animatePools = tokens.intensity != GlassIntensity.OFF && !isPowerSave
+    val animatePools = backdropMotion && tokens.intensity != GlassIntensity.OFF && !isPowerSave
     val drift = if (animatePools) {
         val transition = rememberInfiniteTransition(label = "ambient_drift")
         val value by transition.animateFloat(
@@ -71,12 +73,7 @@ fun AmbientBackdrop(
 
     val wallpaperBitmap: ImageBitmap? by produceState<ImageBitmap?>(initialValue = null, wallpaperUri) {
         value = if (wallpaperUri.isNullOrBlank()) null else withContext(Dispatchers.IO) {
-            runCatching {
-                val uri = Uri.parse(wallpaperUri)
-                context.contentResolver.openInputStream(uri)?.use { ins ->
-                    BitmapFactory.decodeStream(ins)?.asImageBitmap()
-                }
-            }.getOrNull()
+            decodeSampledWallpaper(context, wallpaperUri)
         }
     }
 
@@ -136,3 +133,28 @@ fun AmbientBackdrop(
         }
     }
 }
+
+private fun decodeSampledWallpaper(context: Context, wallpaperUri: String): ImageBitmap? = runCatching {
+    val uri = Uri.parse(wallpaperUri)
+    val dm = context.resources.displayMetrics
+    val reqW = dm.widthPixels.coerceIn(720, 1440)
+    val reqH = dm.heightPixels.coerceIn(720, 1920)
+
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use { ins ->
+        BitmapFactory.decodeStream(ins, null, bounds)
+    }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= reqW && bounds.outHeight / (sample * 2) >= reqH) {
+        sample *= 2
+    }
+    val decodeOpts = BitmapFactory.Options().apply {
+        inSampleSize = sample
+        inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+    }
+    context.contentResolver.openInputStream(uri)?.use { ins ->
+        BitmapFactory.decodeStream(ins, null, decodeOpts)?.asImageBitmap()
+    }
+}.getOrNull()

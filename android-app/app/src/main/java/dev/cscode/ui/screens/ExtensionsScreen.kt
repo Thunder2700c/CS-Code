@@ -41,6 +41,7 @@ import androidx.compose.ui.window.Dialog
 import dev.cscode.core.ExtCommandSpec
 import dev.cscode.core.ExtensionSummary
 import dev.cscode.core.InstalledExtension
+import dev.cscode.core.SandboxSelfTestResult
 import dev.cscode.ui.theme.GlassTier
 import dev.cscode.ui.theme.LocalCSPalette
 import dev.cscode.ui.theme.LocalGlassTokens
@@ -58,8 +59,10 @@ fun ExtensionsScreen(
     hasBundledDemo: Boolean,
     memoryCapMb: Int,
     fuelMillions: Int,
+    selfTestResult: SandboxSelfTestResult?,
     onPickCsext: () -> Unit,
     onInstallDemo: () -> Unit,
+    onRunSelfTest: () -> Unit,
     onToggleEnabled: (InstalledExtension, Boolean) -> Unit,
     onApproveConsent: (InstalledExtension) -> Unit,
     onDismissConsent: () -> Unit,
@@ -123,7 +126,34 @@ fun ExtensionsScreen(
                 .border(1.dp, bannerColor.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
                 .padding(10.dp),
         ) {
-            Text(text = bannerText, color = palette.text, fontSize = 10.5.sp, lineHeight = 15.sp)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(text = bannerText, color = palette.text, fontSize = 10.5.sp, lineHeight = 15.sp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = selfTestResult?.summary ?: "Verify WAMR-2.4.6 on this device",
+                        color = when {
+                            selfTestResult == null -> palette.textMuted
+                            selfTestResult.ok -> palette.success
+                            else -> palette.danger
+                        },
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    ExtActionPill("Run Sandbox Self-Test", accent = true, onClick = onRunSelfTest)
+                }
+                selfTestResult?.checks?.forEach { line ->
+                    Text(
+                        text = line,
+                        color = if (line.startsWith("PASS")) palette.success else palette.danger,
+                        fontSize = 9.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
         }
 
         if (hasBundledDemo && installed.none { it.id == "dev.cscode.json-tools" }) {

@@ -442,12 +442,30 @@ Java_dev_cscode_core_WamrRuntimeBridge_nativeCallApiVersion(
     if (rc == CSCODE_WAMR_OK) {
         snprintf(resp, sizeof(resp), "OK\t%d", value);
     } else {
-        snprintf(resp, sizeof(resp), "ERR\t%s", err[0] != '\0' ? err : "WAMR call failed");
+        snprintf(resp, sizeof(resp), "ERR\t%d\t%s", rc, err[0] != '\0' ? err : "WAMR call failed");
     }
     return (*env)->NewStringUTF(env, resp);
 }
 
-JNIEXPORT jstring JNICALL
+static jbyteArray make_byte_response(JNIEnv *env, const char *prefix, const uint8_t *payload, size_t payload_len) {
+    size_t prefix_len = strlen(prefix);
+    size_t total = prefix_len + payload_len;
+    jbyteArray arr = (*env)->NewByteArray(env, (jsize)total);
+    if (arr == NULL) return NULL;
+    if (prefix_len > 0) {
+        (*env)->SetByteArrayRegion(env, arr, 0, (jsize)prefix_len, (const jbyte *)prefix);
+    }
+    if (payload_len > 0 && payload != NULL) {
+        (*env)->SetByteArrayRegion(env, arr, (jsize)prefix_len, (jsize)payload_len, (const jbyte *)payload);
+    }
+    return arr;
+}
+
+static jbyteArray make_cstr_response(JNIEnv *env, const char *msg) {
+    return make_byte_response(env, "", (const uint8_t *)msg, strlen(msg));
+}
+
+JNIEXPORT jbyteArray JNICALL
 Java_dev_cscode_core_WamrRuntimeBridge_nativeCallDocFn(
     JNIEnv *env, jobject thiz,
     jstring extId, jbyteArray wasmBytes, jstring funcName,
@@ -456,7 +474,7 @@ Java_dev_cscode_core_WamrRuntimeBridge_nativeCallDocFn(
 ) {
     (void)thiz;
     if (extId == NULL || wasmBytes == NULL || funcName == NULL) {
-        return (*env)->NewStringUTF(env, "ERR\tinvalid args");
+        return make_cstr_response(env, "ERR\t-11\tinvalid arguments");
     }
     char *id = dup_jstring_utf8(env, extId);
     char *fn = dup_jstring_utf8(env, funcName);
@@ -465,13 +483,17 @@ Java_dev_cscode_core_WamrRuntimeBridge_nativeCallDocFn(
     jsize in_n = inputBytes != NULL ? (*env)->GetArrayLength(env, inputBytes) : 0;
     jbyte *in_p = (inputBytes != NULL && in_n > 0) ? (*env)->GetByteArrayElements(env, inputBytes, NULL) : NULL;
 
-    size_t out_cap = 2u * 1024u * 1024u;
+    /* Right-sized dynamic output buffer capped at 2 MiB (avoids flat 2 MiB alloc for tiny docs). */
+    size_t out_cap = (size_t)(in_n > 0 ? in_n : 0) * 4u + 16384u;
+    if (out_cap < 32768u) out_cap = 32768u;
+    if (out_cap > 2u * 1024u * 1024u) out_cap = 2u * 1024u * 1024u;
+
     uint8_t *out = (uint8_t *)malloc(out_cap);
     if (id == NULL || fn == NULL || wp == NULL || wn <= 0 || out == NULL) {
         free(id); free(fn); free(out);
         if (wp != NULL) (*env)->ReleaseByteArrayElements(env, wasmBytes, wp, JNI_ABORT);
         if (in_p != NULL) (*env)->ReleaseByteArrayElements(env, inputBytes, in_p, JNI_ABORT);
-        return (*env)->NewStringUTF(env, "ERR\talloc failure");
+        return make_cstr_response(env, "ERR\t-15\thost allocation failure");
     }
 
     size_t written = 0;
@@ -492,27 +514,18 @@ Java_dev_cscode_core_WamrRuntimeBridge_nativeCallDocFn(
     free(id);
     free(fn);
 
-    jstring res;
+    jbyteArray res;
     if (rc != CSCODE_WAMR_OK) {
         char resp[320];
-        snprintf(resp, sizeof(resp), "ERR\t%s", err[0] != '\0' ? err : "WAMR execution error");
-        res = (*env)->NewStringUTF(env, resp);
+        snprintf(resp, sizeof(resp), "ERR\t%d\t%s", rc, err[0] != '\0' ? err : "WAMR execution error");
+        res = make_cstr_response(env, resp);
     } else if (plugin_rc < 0) {
         char resp[96];
         snprintf(resp, sizeof(resp), "PLUGIN_ERR\t%d", plugin_rc);
-        res = (*env)->NewStringUTF(env, resp);
+        res = make_cstr_response(env, resp);
     } else {
-        size_t prefix_len = 3u; /* "OK\t" */
-        char *tmp = (char *)malloc(prefix_len + written + 1u);
-        if (tmp == NULL) {
-            res = (*env)->NewStringUTF(env, "ERR\talloc failure");
-        } else {
-            memcpy(tmp, "OK\t", prefix_len);
-            if (written > 0) memcpy(tmp + prefix_len, out, written);
-            tmp[prefix_len + written] = '\0';
-            res = (*env)->NewStringUTF(env, tmp);
-            free(tmp);
-        }
+        /* Raw bytes returned via jbyteArray so invalid UTF-8 from a plugin cannot abort JNI. */
+        res = make_byte_response(env, "OK\t", out, written);
     }
     free(out);
     return res;

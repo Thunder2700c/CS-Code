@@ -112,6 +112,7 @@ object TextMateManager {
         tabSize: Int,
         insertSpaces: Boolean,
         autoCompleteEnabled: Boolean = true,
+        createIdentifiers: Boolean = true,
     ): TextMateLanguage? {
         val assetFile = grammarFileByLang[languageLabel] ?: return null
         return try {
@@ -141,6 +142,7 @@ object TextMateManager {
                 languageConfiguration = langCfg,
                 grammarRegistry = grammarRegistry,
                 themeRegistry = themeRegistry,
+                enableIdentifiers = createIdentifiers,
             ).apply {
                 setTabSize(tabSize)
                 useTab(!insertSpaces)

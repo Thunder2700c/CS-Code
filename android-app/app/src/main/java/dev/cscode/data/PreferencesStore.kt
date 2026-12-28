@@ -10,6 +10,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dev.cscode.core.LineEnding
+import dev.cscode.core.LineSpacingPreset
+import dev.cscode.core.PanelHeightPreset
+import dev.cscode.core.RecentFile
 import dev.cscode.core.RecentWorkspace
 import dev.cscode.ui.theme.GlassIntensity
 import dev.cscode.ui.theme.ThemeRegistry
@@ -20,16 +23,48 @@ import org.json.JSONObject
 
 private val Context.csCodeDataStore by preferencesDataStore(name = "cscode_prefs")
 
+data class AccessoryKeyDef(
+    val id: String,
+    val label: String,
+    val payload: String,
+    val kind: String, // "insert", "arrow", "undo", "redo"
+)
+
+val ALL_ACCESSORY_KEYS: List<AccessoryKeyDef> = listOf(
+    AccessoryKeyDef("TAB", "Tab", "\t", "insert"),
+    AccessoryKeyDef("BRACES", "{}", "{}", "insert"),
+    AccessoryKeyDef("EQ", "=", "=", "insert"),
+    AccessoryKeyDef("LEFT", "<", "LEFT", "arrow"),
+    AccessoryKeyDef("RIGHT", ">", "RIGHT", "arrow"),
+    AccessoryKeyDef("PARENS", "( )", "()", "insert"),
+    AccessoryKeyDef("BRACKETS", "[ ]", "[]", "insert"),
+    AccessoryKeyDef("SEMI", ";", ";", "insert"),
+    AccessoryKeyDef("COLON", ":", ":", "insert"),
+    AccessoryKeyDef("DQUOTE", "\"", "\"", "insert"),
+    AccessoryKeyDef("SQUOTE", "'", "'", "insert"),
+    AccessoryKeyDef("ANGLES", "< >", "<>", "insert"),
+    AccessoryKeyDef("SLASH", "/", "/", "insert"),
+    AccessoryKeyDef("BSLASH", "\\", "\\", "insert"),
+    AccessoryKeyDef("UP", "Up", "UP", "arrow"),
+    AccessoryKeyDef("DOWN", "Dn", "DOWN", "arrow"),
+    AccessoryKeyDef("UNDO", "Undo", "", "undo"),
+    AccessoryKeyDef("REDO", "Redo", "", "redo"),
+)
+
+val DEFAULT_ACCESSORY_KEY_IDS: List<String> = ALL_ACCESSORY_KEYS.map { it.id }
+
 @Immutable
 data class UiPreferences(
     val themeId: String = ThemeRegistry.DEFAULT_ID,
     val followSystem: Boolean = false,
     val glassIntensity: GlassIntensity = GlassIntensity.BALANCED,
+    val backdropMotion: Boolean = false,
     val respectBatterySaver: Boolean = true,
     val ambientScrim: Float = 0.34f,
     val wallpaperUri: String? = null,
     val fontSizeSp: Int = 13,
     val fontFamily: String = "monospace",
+    val lineSpacingPreset: LineSpacingPreset = LineSpacingPreset.NORMAL,
     val tabSize: Int = 2,
     val insertSpaces: Boolean = true,
     val wordWrap: Boolean = false,
@@ -40,6 +75,9 @@ data class UiPreferences(
     val bracketHighlight: Boolean = true,
     val autoCompleteEnabled: Boolean = true,
     val showAccessoryBar: Boolean = true,
+    val accessoryKeyOrder: List<String> = DEFAULT_ACCESSORY_KEY_IDS,
+    val panelExpanded: Boolean = false,
+    val panelHeightPreset: PanelHeightPreset = PanelHeightPreset.NORMAL,
     val showHiddenFiles: Boolean = false,
     val respectGitignore: Boolean = true,
     val confirmDelete: Boolean = true,
@@ -50,6 +88,7 @@ data class UiPreferences(
     val persistedTreeUris: Set<String> = emptySet(),
     val activeTreeUri: String? = null,
     val recentWorkspaces: List<RecentWorkspace> = emptyList(),
+    val recentFiles: List<RecentFile> = emptyList(),
     val lastOpenTabUris: List<String> = emptyList(),
     val lastActiveTabUri: String? = null,
 )
@@ -59,11 +98,13 @@ class PreferencesStore(private val context: Context) {
         val THEME_ID = stringPreferencesKey("theme_id")
         val FOLLOW_SYSTEM = booleanPreferencesKey("follow_system")
         val GLASS_INTENSITY = stringPreferencesKey("glass_intensity")
+        val BACKDROP_MOTION = booleanPreferencesKey("backdrop_motion")
         val RESPECT_BATTERY = booleanPreferencesKey("respect_battery_saver")
         val AMBIENT_SCRIM = floatPreferencesKey("ambient_scrim")
         val WALLPAPER_URI = stringPreferencesKey("wallpaper_uri")
         val FONT_SIZE = intPreferencesKey("font_size_sp")
         val FONT_FAMILY = stringPreferencesKey("font_family")
+        val LINE_SPACING = stringPreferencesKey("line_spacing_preset")
         val TAB_SIZE = intPreferencesKey("tab_size")
         val INSERT_SPACES = booleanPreferencesKey("insert_spaces")
         val WORD_WRAP = booleanPreferencesKey("word_wrap")
@@ -74,6 +115,9 @@ class PreferencesStore(private val context: Context) {
         val BRACKET_HL = booleanPreferencesKey("bracket_highlight")
         val AUTO_COMPLETE = booleanPreferencesKey("auto_complete_enabled")
         val ACCESSORY_BAR = booleanPreferencesKey("show_accessory_bar")
+        val ACCESSORY_KEYS = stringPreferencesKey("accessory_key_order")
+        val PANEL_EXPANDED = booleanPreferencesKey("panel_expanded")
+        val PANEL_HEIGHT = stringPreferencesKey("panel_height_preset")
         val SHOW_HIDDEN = booleanPreferencesKey("show_hidden_files")
         val RESPECT_GITIGNORE = booleanPreferencesKey("respect_gitignore")
         val CONFIRM_DELETE = booleanPreferencesKey("confirm_delete")
@@ -84,22 +128,34 @@ class PreferencesStore(private val context: Context) {
         val TREE_URIS = stringSetPreferencesKey("persisted_tree_uris")
         val ACTIVE_TREE = stringPreferencesKey("active_tree_uri")
         val RECENT_WORKSPACES = stringPreferencesKey("recent_workspaces_json")
+        val RECENT_FILES = stringPreferencesKey("recent_files_json")
         val OPEN_TABS = stringPreferencesKey("last_open_tabs")
         val ACTIVE_TAB = stringPreferencesKey("last_active_tab")
     }
 
     val preferences: Flow<UiPreferences> = context.csCodeDataStore.data.map { p ->
+        val rawKeys = p[Keys.ACCESSORY_KEYS]
+        val parsedKeys = if (rawKeys == null) {
+            DEFAULT_ACCESSORY_KEY_IDS
+        } else {
+            val validIds = ALL_ACCESSORY_KEYS.map { it.id }.toSet()
+            rawKeys.split(',').map { it.trim() }.filter { it in validIds }.distinct()
+        }
         UiPreferences(
             themeId = p[Keys.THEME_ID] ?: ThemeRegistry.DEFAULT_ID,
             followSystem = p[Keys.FOLLOW_SYSTEM] ?: false,
             glassIntensity = runCatching {
                 GlassIntensity.valueOf(p[Keys.GLASS_INTENSITY] ?: GlassIntensity.BALANCED.name)
             }.getOrDefault(GlassIntensity.BALANCED),
+            backdropMotion = p[Keys.BACKDROP_MOTION] ?: false,
             respectBatterySaver = p[Keys.RESPECT_BATTERY] ?: true,
             ambientScrim = p[Keys.AMBIENT_SCRIM] ?: 0.34f,
             wallpaperUri = p[Keys.WALLPAPER_URI],
             fontSizeSp = (p[Keys.FONT_SIZE] ?: 13).coerceIn(10, 22),
             fontFamily = p[Keys.FONT_FAMILY] ?: "monospace",
+            lineSpacingPreset = runCatching {
+                LineSpacingPreset.valueOf(p[Keys.LINE_SPACING] ?: LineSpacingPreset.NORMAL.name)
+            }.getOrDefault(LineSpacingPreset.NORMAL),
             tabSize = if ((p[Keys.TAB_SIZE] ?: 2) == 4) 4 else 2,
             insertSpaces = p[Keys.INSERT_SPACES] ?: true,
             wordWrap = p[Keys.WORD_WRAP] ?: false,
@@ -110,6 +166,11 @@ class PreferencesStore(private val context: Context) {
             bracketHighlight = p[Keys.BRACKET_HL] ?: true,
             autoCompleteEnabled = p[Keys.AUTO_COMPLETE] ?: true,
             showAccessoryBar = p[Keys.ACCESSORY_BAR] ?: true,
+            accessoryKeyOrder = parsedKeys,
+            panelExpanded = p[Keys.PANEL_EXPANDED] ?: false,
+            panelHeightPreset = runCatching {
+                PanelHeightPreset.valueOf(p[Keys.PANEL_HEIGHT] ?: PanelHeightPreset.NORMAL.name)
+            }.getOrDefault(PanelHeightPreset.NORMAL),
             showHiddenFiles = p[Keys.SHOW_HIDDEN] ?: false,
             respectGitignore = p[Keys.RESPECT_GITIGNORE] ?: true,
             confirmDelete = p[Keys.CONFIRM_DELETE] ?: true,
@@ -120,6 +181,7 @@ class PreferencesStore(private val context: Context) {
             persistedTreeUris = p[Keys.TREE_URIS] ?: emptySet(),
             activeTreeUri = p[Keys.ACTIVE_TREE],
             recentWorkspaces = decodeRecents(p[Keys.RECENT_WORKSPACES]),
+            recentFiles = decodeRecentFiles(p[Keys.RECENT_FILES]),
             lastOpenTabUris = p[Keys.OPEN_TABS]?.split('\n')?.filter { it.isNotBlank() } ?: emptyList(),
             lastActiveTabUri = p[Keys.ACTIVE_TAB],
         )
@@ -128,6 +190,7 @@ class PreferencesStore(private val context: Context) {
     suspend fun setTheme(id: String) = edit { it[Keys.THEME_ID] = id }
     suspend fun setFollowSystem(v: Boolean) = edit { it[Keys.FOLLOW_SYSTEM] = v }
     suspend fun setGlassIntensity(v: GlassIntensity) = edit { it[Keys.GLASS_INTENSITY] = v.name }
+    suspend fun setBackdropMotion(v: Boolean) = edit { it[Keys.BACKDROP_MOTION] = v }
     suspend fun setRespectBatterySaver(v: Boolean) = edit { it[Keys.RESPECT_BATTERY] = v }
     suspend fun setAmbientScrim(v: Float) = edit { it[Keys.AMBIENT_SCRIM] = v.coerceIn(0f, 0.7f) }
     suspend fun setWallpaperUri(uri: String?) = edit {
@@ -135,6 +198,7 @@ class PreferencesStore(private val context: Context) {
     }
     suspend fun setFontSize(sp: Int) = edit { it[Keys.FONT_SIZE] = sp.coerceIn(10, 22) }
     suspend fun setFontFamily(family: String) = edit { it[Keys.FONT_FAMILY] = family }
+    suspend fun setLineSpacing(preset: LineSpacingPreset) = edit { it[Keys.LINE_SPACING] = preset.name }
     suspend fun setTabSize(size: Int) = edit { it[Keys.TAB_SIZE] = if (size == 4) 4 else 2 }
     suspend fun setInsertSpaces(v: Boolean) = edit { it[Keys.INSERT_SPACES] = v }
     suspend fun setWordWrap(v: Boolean) = edit { it[Keys.WORD_WRAP] = v }
@@ -145,6 +209,14 @@ class PreferencesStore(private val context: Context) {
     suspend fun setBracketHighlight(v: Boolean) = edit { it[Keys.BRACKET_HL] = v }
     suspend fun setAutoCompleteEnabled(v: Boolean) = edit { it[Keys.AUTO_COMPLETE] = v }
     suspend fun setShowAccessoryBar(v: Boolean) = edit { it[Keys.ACCESSORY_BAR] = v }
+    suspend fun setAccessoryKeyOrder(ids: List<String>) = edit {
+        it[Keys.ACCESSORY_KEYS] = ids.joinToString(",")
+    }
+    suspend fun resetAccessoryKeyOrder() = edit {
+        it.remove(Keys.ACCESSORY_KEYS)
+    }
+    suspend fun setPanelExpanded(v: Boolean) = edit { it[Keys.PANEL_EXPANDED] = v }
+    suspend fun setPanelHeightPreset(preset: PanelHeightPreset) = edit { it[Keys.PANEL_HEIGHT] = preset.name }
     suspend fun setShowHiddenFiles(v: Boolean) = edit { it[Keys.SHOW_HIDDEN] = v }
     suspend fun setRespectGitignore(v: Boolean) = edit { it[Keys.RESPECT_GITIGNORE] = v }
     suspend fun setConfirmDelete(v: Boolean) = edit { it[Keys.CONFIRM_DELETE] = v }
@@ -196,6 +268,23 @@ class PreferencesStore(private val context: Context) {
         it[Keys.RECENT_WORKSPACES] = encodeRecents(updated)
     }
 
+    suspend fun upsertRecentFile(item: RecentFile) = edit {
+        if (item.uriString.startsWith("untitled://")) return@edit
+        val current = decodeRecentFiles(it[Keys.RECENT_FILES])
+            .filterNot { f -> f.uriString == item.uriString }
+        val next = (listOf(item) + current).take(15)
+        it[Keys.RECENT_FILES] = encodeRecentFiles(next)
+    }
+
+    suspend fun setRecentFiles(items: List<RecentFile>) = edit {
+        it[Keys.RECENT_FILES] = encodeRecentFiles(items.take(15))
+    }
+
+    suspend fun removeRecentFile(uriString: String) = edit {
+        val updated = decodeRecentFiles(it[Keys.RECENT_FILES]).filterNot { f -> f.uriString == uriString }
+        it[Keys.RECENT_FILES] = encodeRecentFiles(updated)
+    }
+
     private fun decodeRecents(raw: String?): List<RecentWorkspace> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching {
@@ -221,6 +310,35 @@ class PreferencesStore(private val context: Context) {
                     put("name", r.displayName)
                     put("pin", r.isPinned)
                     put("posix", r.isPosix)
+                },
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeRecentFiles(raw: String?): List<RecentFile> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            List(arr.length()) { i ->
+                val o = arr.getJSONObject(i)
+                RecentFile(
+                    uriString = o.getString("uri"),
+                    displayName = o.getString("name"),
+                    languageLabel = o.optString("lang", "TEXT"),
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeRecentFiles(items: List<RecentFile>): String {
+        val arr = JSONArray()
+        items.forEach { f ->
+            arr.put(
+                JSONObject().apply {
+                    put("uri", f.uriString)
+                    put("name", f.displayName)
+                    put("lang", f.languageLabel)
                 },
             )
         }

@@ -11,16 +11,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,8 +40,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import dev.cscode.BuildConfig
 import dev.cscode.core.LineEnding
+import dev.cscode.core.LineSpacingPreset
+import dev.cscode.core.SandboxSelfTestResult
+import dev.cscode.data.ALL_ACCESSORY_KEYS
+import dev.cscode.data.DEFAULT_ACCESSORY_KEY_IDS
 import dev.cscode.data.UiPreferences
 import dev.cscode.ui.theme.GlassIntensity
 import dev.cscode.ui.theme.GlassTier
@@ -51,16 +62,19 @@ fun SettingsScreen(
     prefs: UiPreferences,
     hasAllFilesAccess: Boolean,
     defaultProjectsRootPath: String,
+    selfTestResult: SandboxSelfTestResult?,
     onGrantAllFilesAccess: () -> Unit,
     onSetTheme: (String) -> Unit,
     onSetFollowSystem: (Boolean) -> Unit,
     onSetGlass: (GlassIntensity) -> Unit,
+    onSetBackdropMotion: (Boolean) -> Unit,
     onSetRespectBattery: (Boolean) -> Unit,
     onSetScrim: (Float) -> Unit,
     onPickWallpaper: () -> Unit,
     onClearWallpaper: () -> Unit,
     onSetFontSize: (Int) -> Unit,
     onSetFontFamily: (String) -> Unit,
+    onSetLineSpacing: (LineSpacingPreset) -> Unit,
     onSetTabSize: (Int) -> Unit,
     onSetInsertSpaces: (Boolean) -> Unit,
     onSetWordWrap: (Boolean) -> Unit,
@@ -71,6 +85,8 @@ fun SettingsScreen(
     onSetBracketHighlight: (Boolean) -> Unit,
     onSetAutoComplete: (Boolean) -> Unit,
     onSetAccessoryBar: (Boolean) -> Unit,
+    onSetAccessoryKeyOrder: (List<String>) -> Unit,
+    onResetAccessoryKeys: () -> Unit,
     onSetShowHidden: () -> Unit,
     onSetRespectGitignore: (Boolean) -> Unit,
     onSetConfirmDelete: (Boolean) -> Unit,
@@ -79,6 +95,7 @@ fun SettingsScreen(
     onRevokeFolder: (String) -> Unit,
     onSetWasmEnabled: (Boolean) -> Unit,
     onSetWasmLimits: (Int, Int) -> Unit,
+    onRunSelfTest: () -> Unit,
     onReplayOnboarding: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -86,6 +103,7 @@ fun SettingsScreen(
     val tokens = LocalGlassTokens.current
     val hazeState = LocalHazeState.current
     var showLicenses by remember { mutableStateOf(false) }
+    var showAccessoryEditor by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier
@@ -140,6 +158,9 @@ fun SettingsScreen(
         }
         item(key = "follow_sys", contentType = "switch") {
             SwitchRow("Follow System", "CS Dark / Crimson Light", prefs.followSystem, onSetFollowSystem)
+        }
+        item(key = "backdrop_motion", contentType = "switch") {
+            SwitchRow("Backdrop Motion", "Off by default — stops idle GPU blur churn", prefs.backdropMotion, onSetBackdropMotion)
         }
         item(key = "battery_save", contentType = "switch") {
             SwitchRow("Respect Battery Saver", "Auto-pause ambient pool drift", prefs.respectBatterySaver, onSetRespectBattery)
@@ -219,6 +240,18 @@ fun SettingsScreen(
                         ChoicePill("System Mono", active = prefs.fontFamily != "jetbrains") { onSetFontFamily("monospace") }
                     }
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Line Spacing", color = palette.textMuted, fontSize = 11.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        LineSpacingPreset.entries.forEach { preset ->
+                            ChoicePill(preset.label, active = prefs.lineSpacingPreset == preset) { onSetLineSpacing(preset) }
+                        }
+                    }
+                }
             }
         }
         item(key = "tab_size", contentType = "row") {
@@ -244,6 +277,19 @@ fun SettingsScreen(
         item(key = "sw_brk", contentType = "switch") { SwitchRow("Bracket Pair Highlight", "Highlight matched delimiters", prefs.bracketHighlight, onSetBracketHighlight) }
         item(key = "sw_ac", contentType = "switch") { SwitchRow("Code Completion / Hints", "Offline snippets, tags, APIs & file identifiers", prefs.autoCompleteEnabled, onSetAutoComplete) }
         item(key = "sw_acc", contentType = "switch") { SwitchRow("Accessory Bar", "Floating glass keys above keyboard", prefs.showAccessoryBar, onSetAccessoryBar) }
+        item(key = "acc_customize", contentType = "row") {
+            Row(
+                modifier = Modifier.fillMaxWidth().liquidGlassCard(palette, tokens).padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Accessory Keys Order", color = palette.text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("${prefs.accessoryKeyOrder.size} of ${ALL_ACCESSORY_KEYS.size} enabled", color = palette.textMuted, fontSize = 10.sp)
+                }
+                ChoicePill("Customize", active = false) { showAccessoryEditor = true }
+            }
+        }
 
         item(key = "hdr_3", contentType = "heading") { SectionTitle("3. Workspace & Files") }
         item(key = "all_files_access", contentType = "row") {
@@ -320,6 +366,25 @@ fun SettingsScreen(
                     ChoicePill("8M / 5M", active = prefs.wasmMemoryCapMb == 8) { onSetWasmLimits(8, 5) }
                     ChoicePill("16M / 10M", active = prefs.wasmMemoryCapMb == 16) { onSetWasmLimits(16, 10) }
                 }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = selfTestResult?.summary ?: "Test bundled JSON Tools WASM on device",
+                        color = when {
+                            selfTestResult == null -> palette.textMuted
+                            selfTestResult.ok -> palette.success
+                            else -> palette.danger
+                        },
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.weight(1f).padding(end = 6.dp),
+                    )
+                    ChoicePill("Run Self-Test", active = true, onClick = onRunSelfTest)
+                }
             }
         }
 
@@ -349,6 +414,118 @@ fun SettingsScreen(
 
     if (showLicenses) {
         LicensesDialog(onDismiss = { showLicenses = false })
+    }
+
+    if (showAccessoryEditor) {
+        AccessoryBarCustomizeDialog(
+            currentOrder = prefs.accessoryKeyOrder,
+            onSave = {
+                onSetAccessoryKeyOrder(it)
+                showAccessoryEditor = false
+            },
+            onReset = {
+                onResetAccessoryKeys()
+                showAccessoryEditor = false
+            },
+            onDismiss = { showAccessoryEditor = false },
+        )
+    }
+}
+
+@Composable
+private fun AccessoryBarCustomizeDialog(
+    currentOrder: List<String>,
+    onSave: (List<String>) -> Unit,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalCSPalette.current
+    val tokens = LocalGlassTokens.current
+    val hazeState = LocalHazeState.current
+    val allById = remember { ALL_ACCESSORY_KEYS.associateBy { it.id } }
+    var working by remember {
+        mutableStateOf(
+            currentOrder.filter { it in allById } +
+                DEFAULT_ACCESSORY_KEY_IDS.filterNot { it in currentOrder },
+        )
+    }
+    var enabled by remember { mutableStateOf(currentOrder.toSet()) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 520.dp)
+                .liquidGlass(GlassTier.ELEVATED, hazeState, palette, tokens, cornerRadius = 24.dp)
+                .padding(16.dp),
+        ) {
+            Text("Customize Accessory Bar", color = palette.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text("Toggle or reorder keys. First 5 stay pinned left.", color = palette.textMuted, fontSize = 10.sp)
+            Spacer(Modifier.height(8.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                working.forEachIndexed { idx, id ->
+                    val def = allById[id] ?: return@forEachIndexed
+                    val isOn = id in enabled
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = isOn,
+                                onCheckedChange = { chk ->
+                                    enabled = if (chk) enabled + id else enabled - id
+                                },
+                                colors = CheckboxDefaults.colors(checkedColor = palette.accent),
+                            )
+                            Text(
+                                text = def.label,
+                                color = palette.text,
+                                fontSize = 11.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (idx > 0) {
+                                ChoicePill("Up", active = false) {
+                                    val m = working.toMutableList()
+                                    val t = m[idx - 1]; m[idx - 1] = m[idx]; m[idx] = t
+                                    working = m
+                                }
+                            }
+                            if (idx < working.lastIndex) {
+                                ChoicePill("Dn", active = false) {
+                                    val m = working.toMutableList()
+                                    val t = m[idx + 1]; m[idx + 1] = m[idx]; m[idx] = t
+                                    working = m
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onReset) { Text("Reset Default", color = palette.secondary, fontSize = 11.sp) }
+                Row {
+                    TextButton(onClick = onDismiss) { Text("Cancel") }
+                    TextButton(onClick = { onSave(working.filter { it in enabled }) }) {
+                        Text("Save", color = palette.accent, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
     }
 }
 

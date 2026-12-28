@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,6 +28,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,8 +44,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cscode.core.ConsoleLevel
 import dev.cscode.core.ConsoleLogEntry
+import dev.cscode.core.DraftConflict
 import dev.cscode.core.JsonDiagnostic
 import dev.cscode.core.OpenTab
+import dev.cscode.core.PanelHeightPreset
+import dev.cscode.core.RecentFile
 import dev.cscode.core.RecentWorkspace
 import dev.cscode.core.SearchMatch
 import dev.cscode.core.SearchPage
@@ -75,11 +80,14 @@ fun WorkbenchScreen(
     workspaceRootUri: String?,
     workspaceQuickFiles: List<WorkspaceEntry>,
     recentWorkspaces: List<RecentWorkspace>,
+    recentFiles: List<RecentFile>,
     indexHtmlUri: String?,
     repo: WorkspaceRepository,
     jsonDiag: JsonDiagnostic?,
     pendingJump: Pair<Int, Int>?,
+    pendingDraftConflict: DraftConflict?,
     onJumpConsumed: () -> Unit,
+    onResolveDraftConflict: (Boolean) -> Unit,
     searchQuery: String,
     searchRegex: Boolean,
     searchCaseSensitive: Boolean,
@@ -97,6 +105,9 @@ fun WorkbenchScreen(
     panelExpanded: Boolean,
     onSetShowFullPreview: (Boolean) -> Unit,
     onSetPanelExpanded: (Boolean) -> Unit,
+    onSetPanelHeightPreset: (PanelHeightPreset) -> Unit,
+    bindTextProvider: ((() -> String?)?) -> Unit,
+    onSyncBeforePreview: () -> Unit,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onCloseOthers: (String) -> Unit,
@@ -105,7 +116,7 @@ fun WorkbenchScreen(
     onNewProjectClick: () -> Unit,
     onOpenWorkspaceUri: (String) -> Unit,
     onOpenQuickFile: (String) -> Unit,
-    onContentChanged: (String) -> Unit,
+    onContentDirty: (String) -> Unit,
     onCursorChanged: (Int, Int) -> Unit,
     onFormatJson: () -> Unit,
     onSave: () -> Unit,
@@ -129,12 +140,19 @@ fun WorkbenchScreen(
     val hazeState = LocalHazeState.current
     val handle = remember { EditorHandle() }
 
+    DisposableEffect(handle) {
+        bindTextProvider { handle.getTextSnapshot() }
+        onDispose { bindTextProvider(null) }
+    }
+
     var activePanel by remember { mutableStateOf(PanelTab.PROBLEMS) }
     var consoleFilter by remember { mutableStateOf<ConsoleLevel?>(null) }
     var showFindBar by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     var replaceQuery by remember { mutableStateOf("") }
     var findRegex by remember { mutableStateOf(false) }
+    var findCaseSensitive by remember { mutableStateOf(false) }
+    var findError by remember { mutableStateOf<String?>(null) }
     var showJumpDialog by remember { mutableStateOf(false) }
     var jumpInput by remember { mutableStateOf("") }
     var tabMenuUri by remember { mutableStateOf<String?>(null) }
@@ -144,6 +162,7 @@ fun WorkbenchScreen(
     LaunchedEffect(externalPanelRequest) {
         if (externalPanelRequest != null) {
             activePanel = externalPanelRequest.first
+            if (externalPanelRequest.first == PanelTab.PREVIEW) onSyncBeforePreview()
             onSetPanelExpanded(true)
         }
     }
@@ -249,7 +268,6 @@ fun WorkbenchScreen(
                 }
             }
             Spacer(Modifier.width(4.dp))
-            // Pinned `+` button so New Untitled is always visible even with 2+ open tabs!
             MiniGlassPill("+", isAccent = tabs.isEmpty(), onClick = onNewUntitled)
             if (activeTab != null) {
                 Spacer(Modifier.width(3.dp))
@@ -259,6 +277,7 @@ fun WorkbenchScreen(
                 }
                 if (isPreviewableActive) {
                     MiniGlassPill(if (showFullPreview) "Code" else "Play", isAccent = showFullPreview) {
+                        if (!showFullPreview) onSyncBeforePreview()
                         onSetShowFullPreview(!showFullPreview)
                     }
                     Spacer(Modifier.width(3.dp))
@@ -281,7 +300,7 @@ fun WorkbenchScreen(
             }
         }
 
-        // In-file Find & Replace bar
+        // In-file Find & Replace bar (with both .* regex and Aa case-sensitive toggles + inline regex error)
         if (showFindBar && activeTab != null && !showFullPreview) {
             Column(
                 modifier = Modifier
@@ -292,29 +311,43 @@ fun WorkbenchScreen(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     OutlinedTextField(
                         value = findQuery,
                         onValueChange = {
                             findQuery = it
-                            handle.search(it, caseSensitive = false, isRegex = findRegex)
+                            findError = handle.search(it, caseSensitive = findCaseSensitive, isRegex = findRegex)
                         },
                         placeholder = { Text("Find", fontSize = 11.sp) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
-                    MiniGlassPill(if (findRegex) ".*" else "Aa") {
+                    MiniGlassPill(".*", isAccent = findRegex) {
                         findRegex = !findRegex
-                        handle.search(findQuery, caseSensitive = false, isRegex = findRegex)
+                        findError = handle.search(findQuery, caseSensitive = findCaseSensitive, isRegex = findRegex)
+                    }
+                    MiniGlassPill("Aa", isAccent = findCaseSensitive) {
+                        findCaseSensitive = !findCaseSensitive
+                        findError = handle.search(findQuery, caseSensitive = findCaseSensitive, isRegex = findRegex)
                     }
                     MiniGlassPill("<") { handle.prevMatch() }
                     MiniGlassPill(">") { handle.nextMatch() }
                 }
+                if (findError != null) {
+                    Text(
+                        text = findError!!,
+                        color = palette.danger,
+                        fontSize = 9.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     OutlinedTextField(
@@ -326,356 +359,403 @@ fun WorkbenchScreen(
                     )
                     MiniGlassPill("One") { handle.replaceCurrent(replaceQuery) }
                     MiniGlassPill("All") { handle.replaceAll(replaceQuery) }
-                    MiniGlassPill("Done") { handle.stopSearch(); showFindBar = false }
+                    MiniGlassPill("Done") { handle.stopSearch(); findError = null; showFindBar = false }
                 }
             }
         }
 
         // Sacred high-contrast code canvas (or expanded preview / smart empty card)
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when {
-                showFullPreview -> {
-                    PreviewPane(
-                        activeTab = activeTab,
-                        workspaceRootUri = workspaceRootUri,
-                        repo = repo,
-                        indexHtmlUri = indexHtmlUri,
-                        isExpanded = true,
-                        onToggleExpand = { onSetShowFullPreview(false) },
-                        onOpenIndexHtml = { uri -> onOpenQuickFile(uri) },
-                        onConsoleLog = onConsoleLog,
-                    )
-                }
-                activeTab == null -> {
-                    // Smart VS Code-style empty workbench card
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .liquidGlass(GlassTier.REGULAR, hazeState, palette, tokens, cornerRadius = 20.dp)
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(
-                            text = "Crimson Studio Code",
-                            color = palette.text,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = if (workspaceRootUri != null) {
-                                "Workspace active: ${repo.folderDisplayName(workspaceRootUri)}"
-                            } else {
-                                "Start editing immediately or create a project."
-                            },
-                            color = palette.textMuted,
-                            fontSize = 11.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MiniGlassPill("New File (Untitled)", isAccent = true, onClick = onNewUntitled)
-                            MiniGlassPill("New Project", onClick = onNewProjectClick)
+        BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            val maxPanelDp = (maxHeight * 0.48f).coerceAtLeast(112.dp)
+            Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when {
+                        showFullPreview -> {
+                            PreviewPane(
+                                activeTab = activeTab,
+                                workspaceRootUri = workspaceRootUri,
+                                repo = repo,
+                                indexHtmlUri = indexHtmlUri,
+                                isExpanded = true,
+                                onToggleExpand = { onSetShowFullPreview(false) },
+                                onOpenIndexHtml = { uri -> onOpenQuickFile(uri) },
+                                onConsoleLog = onConsoleLog,
+                            )
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MiniGlassPill("Browse Files", onClick = onOpenExplorer)
-                            if (indexHtmlUri != null) {
-                                MiniGlassPill("Preview index.html", isAccent = true) {
-                                    onOpenQuickFile(indexHtmlUri)
-                                    onSetShowFullPreview(true)
-                                }
-                            }
-                        }
-                        if (workspaceQuickFiles.isNotEmpty()) {
-                            Spacer(Modifier.height(16.dp))
-                            Text("QUICK OPEN", color = palette.textMuted, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        activeTab == null -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .liquidGlass(GlassTier.REGULAR, hazeState, palette, tokens, cornerRadius = 20.dp)
+                                    .padding(20.dp),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                workspaceQuickFiles.forEach { f ->
-                                    MiniGlassPill(f.name) { onOpenQuickFile(f.uriString) }
+                                Text(
+                                    text = "Crimson Studio Code",
+                                    color = palette.text,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = if (workspaceRootUri != null) {
+                                        "Workspace active: ${repo.folderDisplayName(workspaceRootUri)}"
+                                    } else {
+                                        "Start editing immediately or create a project."
+                                    },
+                                    color = palette.textMuted,
+                                    fontSize = 11.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                                Spacer(Modifier.height(14.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    MiniGlassPill("New File (Untitled)", isAccent = true, onClick = onNewUntitled)
+                                    MiniGlassPill("New Project", onClick = onNewProjectClick)
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    MiniGlassPill("Browse Files", onClick = onOpenExplorer)
+                                    if (indexHtmlUri != null) {
+                                        MiniGlassPill("Preview index.html", isAccent = true) {
+                                            onOpenQuickFile(indexHtmlUri)
+                                            onSetShowFullPreview(true)
+                                        }
+                                    }
+                                }
+                                if (recentFiles.isNotEmpty()) {
+                                    Spacer(Modifier.height(14.dp))
+                                    Text("RECENT FILES", color = palette.textMuted, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        recentFiles.take(8).forEach { f ->
+                                            MiniGlassPill(f.displayName) { onOpenQuickFile(f.uriString) }
+                                        }
+                                    }
+                                }
+                                if (workspaceQuickFiles.isNotEmpty()) {
+                                    Spacer(Modifier.height(12.dp))
+                                    Text("QUICK OPEN", color = palette.textMuted, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        workspaceQuickFiles.forEach { f ->
+                                            MiniGlassPill(f.name) { onOpenQuickFile(f.uriString) }
+                                        }
+                                    }
+                                } else if (recentWorkspaces.isNotEmpty()) {
+                                    Spacer(Modifier.height(12.dp))
+                                    Text("RECENT PROJECTS", color = palette.textMuted, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        recentWorkspaces.take(5).forEach { r ->
+                                            MiniGlassPill(r.displayName) { onOpenWorkspaceUri(r.uriString) }
+                                        }
+                                    }
                                 }
                             }
-                        } else if (recentWorkspaces.isNotEmpty()) {
-                            Spacer(Modifier.height(16.dp))
-                            Text("RECENT PROJECTS", color = palette.textMuted, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        }
+                        activeTab.isReadOnlyBinary -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .liquidGlass(GlassTier.REGULAR, hazeState, palette, tokens, cornerRadius = 20.dp)
+                                    .padding(20.dp),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                recentWorkspaces.take(5).forEach { r ->
-                                    MiniGlassPill(r.displayName) { onOpenWorkspaceUri(r.uriString) }
-                                }
-                            }
-                        }
-                    }
-                }
-                activeTab.isReadOnlyBinary -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .liquidGlass(GlassTier.REGULAR, hazeState, palette, tokens, cornerRadius = 20.dp)
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text("Binary / Archive File", color = palette.warning, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "${activeTab.title} is skipped safely so the editor stays responsive.",
-                            color = palette.textMuted,
-                            fontSize = 12.sp,
-                        )
-                    }
-                }
-                else -> {
-                    CodeEditorSurface(
-                        tabKey = activeTab.uriString,
-                        languageLabel = activeTab.languageLabel,
-                        text = activeTab.content,
-                        fontSizeSp = prefs.fontSizeSp,
-                        fontFamily = prefs.fontFamily,
-                        tabSize = prefs.tabSize,
-                        insertSpaces = prefs.insertSpaces,
-                        wordWrap = prefs.wordWrap,
-                        showLineNumbers = prefs.showLineNumbers,
-                        bracketHighlight = prefs.bracketHighlight,
-                        autoCompleteEnabled = prefs.autoCompleteEnabled,
-                        diagnostic = jsonDiag,
-                        pendingJump = pendingJump,
-                        onJumpConsumed = onJumpConsumed,
-                        handle = handle,
-                        onTextChanged = onContentChanged,
-                        onCursorChanged = onCursorChanged,
-                        onHighlightError = { err ->
-                            onConsoleLog(ConsoleLevel.ERROR, err, "TextMate")
-                        },
-                    )
-                }
-            }
-        }
-
-        // Collapsible glass bottom panel (hidden when fullscreen preview is open)
-        if (!showFullPreview) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .liquidGlass(GlassTier.REGULAR, hazeState, palette, tokens, cornerRadius = 18.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(34.dp)
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    PanelTab.entries.forEach { pt ->
-                        val active = activePanel == pt && panelExpanded
-                        val label = when {
-                            pt == PanelTab.PROBLEMS && errCount > 0 -> "Problems ($errCount)"
-                            pt == PanelTab.CONSOLE && consoleLogs.isNotEmpty() -> "Console (${consoleLogs.size})"
-                            pt == PanelTab.SEARCH && (searchPage?.totalMatches ?: 0) > 0 -> "Search (${searchPage!!.totalMatches})"
-                            else -> pt.label
-                        }
-                        Text(
-                            text = label,
-                            color = if (active) palette.accent else palette.textMuted,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (active) palette.accentSoft else palette.surface.copy(alpha = 0f))
-                                .clickable {
-                                    if (activePanel == pt) onSetPanelExpanded(!panelExpanded) else {
-                                        activePanel = pt
-                                        onSetPanelExpanded(true)
-                                    }
-                                }
-                                .padding(horizontal = 7.dp, vertical = 4.dp),
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        text = if (panelExpanded) "-" else "+",
-                        color = palette.textMuted,
-                        fontSize = 13.sp,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier
-                            .clickable { onSetPanelExpanded(!panelExpanded) }
-                            .padding(horizontal = 8.dp),
-                    )
-                }
-                if (panelExpanded) {
-                    val panelHeight = if (activePanel == PanelTab.PREVIEW) 186.dp else 132.dp
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(panelHeight)
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    ) {
-                        when (activePanel) {
-                            PanelTab.PROBLEMS -> {
-                                when {
-                                    activeTab == null -> Text("No active file.", color = palette.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                                    activeTab.languageLabel != "JSON" -> Text("No built-in diagnostics for ${activeTab.languageLabel}.", color = palette.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                                    jsonDiag == null -> Text("Checking JSON...", color = palette.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                                    jsonDiag.ok -> Text("OK — 0 JSON syntax errors.", color = palette.success, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                                    else -> Text(
-                                        text = "${activeTab.title}:${jsonDiag.line}:${jsonDiag.column}  ${jsonDiag.message}",
-                                        color = palette.danger,
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        modifier = Modifier.clickable { handle.jumpToLine(jsonDiag.line, jsonDiag.column) },
-                                    )
-                                }
-                            }
-
-                            PanelTab.SEARCH -> {
-                                Column(verticalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxSize()) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        OutlinedTextField(
-                                            value = searchQuery,
-                                            onValueChange = onSearchQueryChange,
-                                            singleLine = true,
-                                            placeholder = { Text("Workspace query...", fontSize = 10.5.sp) },
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        MiniGlassPill(".*", isAccent = searchRegex, onClick = onToggleSearchRegex)
-                                        MiniGlassPill("Aa", isAccent = searchCaseSensitive, onClick = onToggleSearchCase)
-                                        if (isSearching) {
-                                            MiniGlassPill("Stop", isAccent = true, onClick = onCancelSearch)
-                                        } else {
-                                            MiniGlassPill("Go", isAccent = true) { onRunSearch(0) }
-                                        }
-                                    }
-                                    if (searchPage?.error != null) {
-                                        Text(
-                                            text = "[${searchPage.backend}] ${searchPage.error}",
-                                            color = palette.warning,
-                                            fontSize = 10.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                        )
-                                    } else {
-                                        if (searchPage != null) {
-                                            Text(
-                                                text = "${searchPage.totalMatches} match(es) · ${searchPage.backend}",
-                                                color = palette.textMuted,
-                                                fontSize = 9.5.sp,
-                                                fontFamily = FontFamily.Monospace,
-                                            )
-                                        }
-                                        LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                            val itemsList = searchPage?.items.orEmpty()
-                                            items(
-                                                items = itemsList,
-                                                key = { "${it.path}:${it.line}:${it.column}" },
-                                                contentType = { "search_hit" },
-                                            ) { hit ->
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clickable { onOpenSearchMatch(hit) }
-                                                        .padding(vertical = 3.dp),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                ) {
-                                                    Text(
-                                                        text = "${hit.path}:${hit.line}:${hit.column}  ${hit.preview}",
-                                                        color = palette.text,
-                                                        fontSize = 10.sp,
-                                                        fontFamily = FontFamily.Monospace,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        if ((searchPage?.totalMatches ?: 0) > 50) {
-                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                if (searchOffset > 0) {
-                                                    MiniGlassPill("Prev") { onRunSearch((searchOffset - 50).coerceAtLeast(0)) }
-                                                }
-                                                if (searchOffset + 50 < (searchPage?.totalMatches ?: 0)) {
-                                                    MiniGlassPill("Next") { onRunSearch(searchOffset + 50) }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            PanelTab.CONSOLE -> {
-                                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        MiniGlassPill("All", isAccent = consoleFilter == null) { consoleFilter = null }
-                                        MiniGlassPill("Log", isAccent = consoleFilter == ConsoleLevel.LOG) { consoleFilter = ConsoleLevel.LOG }
-                                        MiniGlassPill("Warn", isAccent = consoleFilter == ConsoleLevel.WARN) { consoleFilter = ConsoleLevel.WARN }
-                                        MiniGlassPill("Err", isAccent = consoleFilter == ConsoleLevel.ERROR) { consoleFilter = ConsoleLevel.ERROR }
-                                        Spacer(Modifier.weight(1f))
-                                        MiniGlassPill("Clear", onClick = onClearConsole)
-                                    }
-                                    val filteredLogs = if (consoleFilter == null) consoleLogs else consoleLogs.filter { it.level == consoleFilter }
-                                    if (filteredLogs.isEmpty()) {
-                                        Text("No console logs yet.", color = palette.textMuted, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
-                                    } else {
-                                        LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                            items(filteredLogs, key = { it.id }, contentType = { "console_row" }) { row ->
-                                                val col = when (row.level) {
-                                                    ConsoleLevel.ERROR -> palette.danger
-                                                    ConsoleLevel.WARN -> palette.warning
-                                                    ConsoleLevel.INFO -> palette.secondary
-                                                    ConsoleLevel.LOG -> palette.text
-                                                }
-                                                Text(
-                                                    text = "[${row.timestamp} ${row.level.label}] ${row.message} (${row.source})",
-                                                    color = col,
-                                                    fontSize = 10.sp,
-                                                    fontFamily = FontFamily.Monospace,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.padding(vertical = 2.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            PanelTab.PREVIEW -> {
-                                PreviewPane(
-                                    activeTab = activeTab,
-                                    workspaceRootUri = workspaceRootUri,
-                                    repo = repo,
-                                    indexHtmlUri = indexHtmlUri,
-                                    isExpanded = false,
-                                    onToggleExpand = { onSetShowFullPreview(true) },
-                                    onOpenIndexHtml = { uri -> onOpenQuickFile(uri) },
-                                    onConsoleLog = onConsoleLog,
+                                Text("Binary / Archive File", color = palette.warning, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "${activeTab.title} is skipped safely so the editor stays responsive.",
+                                    color = palette.textMuted,
+                                    fontSize = 12.sp,
                                 )
                             }
                         }
+                        else -> {
+                            CodeEditorSurface(
+                                tabKey = activeTab.uriString,
+                                languageLabel = activeTab.languageLabel,
+                                text = activeTab.content,
+                                externalRevision = activeTab.externalRevision,
+                                fontSizeSp = prefs.fontSizeSp,
+                                fontFamily = prefs.fontFamily,
+                                lineSpacingMultiplier = prefs.lineSpacingPreset.multiplier,
+                                tabSize = prefs.tabSize,
+                                insertSpaces = prefs.insertSpaces,
+                                wordWrap = prefs.wordWrap,
+                                showLineNumbers = prefs.showLineNumbers,
+                                bracketHighlight = prefs.bracketHighlight,
+                                autoCompleteEnabled = prefs.autoCompleteEnabled,
+                                createIdentifiers = !activeTab.isLargeFileGuard,
+                                diagnostic = jsonDiag,
+                                pendingJump = pendingJump,
+                                onJumpConsumed = onJumpConsumed,
+                                handle = handle,
+                                onContentDirty = onContentDirty,
+                                onCursorChanged = onCursorChanged,
+                                onHighlightError = { err ->
+                                    onConsoleLog(ConsoleLevel.ERROR, err, "TextMate")
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // Collapsible glass bottom panel with persisted C/N/T height preset
+                if (!showFullPreview) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlass(GlassTier.REGULAR, hazeState, palette, tokens, cornerRadius = 18.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(34.dp)
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            PanelTab.entries.forEach { pt ->
+                                val active = activePanel == pt && panelExpanded
+                                val label = when {
+                                    pt == PanelTab.PROBLEMS && errCount > 0 -> "Problems ($errCount)"
+                                    pt == PanelTab.CONSOLE && consoleLogs.isNotEmpty() -> "Console (${consoleLogs.size})"
+                                    pt == PanelTab.SEARCH && (searchPage?.totalMatches ?: 0) > 0 -> "Search (${searchPage!!.totalMatches})"
+                                    else -> pt.label
+                                }
+                                Text(
+                                    text = label,
+                                    color = if (active) palette.accent else palette.textMuted,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (active) palette.accentSoft else palette.surface.copy(alpha = 0f))
+                                        .clickable {
+                                            if (pt == PanelTab.PREVIEW) onSyncBeforePreview()
+                                            if (activePanel == pt) onSetPanelExpanded(!panelExpanded) else {
+                                                activePanel = pt
+                                                onSetPanelExpanded(true)
+                                            }
+                                        }
+                                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                                )
+                            }
+                            Spacer(Modifier.weight(1f))
+                            if (panelExpanded) {
+                                Text(
+                                    text = prefs.panelHeightPreset.shortLabel,
+                                    color = palette.secondary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable {
+                                            val values = PanelHeightPreset.entries
+                                            val next = values[(values.indexOf(prefs.panelHeightPreset) + 1) % values.size]
+                                            onSetPanelHeightPreset(next)
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                            Text(
+                                text = if (panelExpanded) "-" else "+",
+                                color = palette.textMuted,
+                                fontSize = 13.sp,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier
+                                    .clickable { onSetPanelExpanded(!panelExpanded) }
+                                    .padding(horizontal = 6.dp),
+                            )
+                        }
+                        if (panelExpanded) {
+                            val baseHeight = if (activePanel == PanelTab.PREVIEW) {
+                                (prefs.panelHeightPreset.heightDp + 36).dp
+                            } else {
+                                prefs.panelHeightPreset.heightDp.dp
+                            }
+                            val panelHeight = baseHeight.coerceAtMost(maxPanelDp)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(panelHeight)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                when (activePanel) {
+                                    PanelTab.PROBLEMS -> {
+                                        when {
+                                            activeTab == null -> Text("No active file.", color = palette.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                            activeTab.isLargeFileGuard && activeTab.languageLabel == "JSON" -> Text("Large file (>512 KiB): live JSON checks paused to keep scrolling smooth.", color = palette.warning, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+                                            activeTab.languageLabel != "JSON" -> Text("No built-in diagnostics for ${activeTab.languageLabel}.", color = palette.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                            jsonDiag == null -> Text("Checking JSON...", color = palette.textMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                            jsonDiag.ok -> Text("OK — 0 JSON syntax errors.", color = palette.success, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                            else -> Text(
+                                                text = "${activeTab.title}:${jsonDiag.line}:${jsonDiag.column}  ${jsonDiag.message}",
+                                                color = palette.danger,
+                                                fontSize = 11.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                modifier = Modifier.clickable { handle.jumpToLine(jsonDiag.line, jsonDiag.column) },
+                                            )
+                                        }
+                                    }
+
+                                    PanelTab.SEARCH -> {
+                                        Column(verticalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxSize()) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = searchQuery,
+                                                    onValueChange = onSearchQueryChange,
+                                                    singleLine = true,
+                                                    placeholder = { Text("Workspace query...", fontSize = 10.5.sp) },
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                MiniGlassPill(".*", isAccent = searchRegex, onClick = onToggleSearchRegex)
+                                                MiniGlassPill("Aa", isAccent = searchCaseSensitive, onClick = onToggleSearchCase)
+                                                if (isSearching) {
+                                                    MiniGlassPill("Stop", isAccent = true, onClick = onCancelSearch)
+                                                } else {
+                                                    MiniGlassPill("Go", isAccent = true) { onRunSearch(0) }
+                                                }
+                                            }
+                                            if (searchPage?.error != null) {
+                                                Text(
+                                                    text = "[${searchPage.backend}] ${searchPage.error}",
+                                                    color = palette.warning,
+                                                    fontSize = 10.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                )
+                                            } else {
+                                                if (searchPage != null) {
+                                                    Text(
+                                                        text = "${searchPage.totalMatches} match(es) · ${searchPage.backend}",
+                                                        color = palette.textMuted,
+                                                        fontSize = 9.5.sp,
+                                                        fontFamily = FontFamily.Monospace,
+                                                    )
+                                                }
+                                                LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                                    val itemsList = searchPage?.items.orEmpty()
+                                                    items(
+                                                        items = itemsList,
+                                                        key = { "${it.path}:${it.line}:${it.column}" },
+                                                        contentType = { "search_hit" },
+                                                    ) { hit ->
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .clickable { onOpenSearchMatch(hit) }
+                                                                .padding(vertical = 3.dp),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                        ) {
+                                                            Text(
+                                                                text = "${hit.path}:${hit.line}:${hit.column}  ${hit.preview}",
+                                                                color = palette.text,
+                                                                fontSize = 10.sp,
+                                                                fontFamily = FontFamily.Monospace,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                if ((searchPage?.totalMatches ?: 0) > 50) {
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        if (searchOffset > 0) {
+                                                            MiniGlassPill("Prev") { onRunSearch((searchOffset - 50).coerceAtLeast(0)) }
+                                                        }
+                                                        if (searchOffset + 50 < (searchPage?.totalMatches ?: 0)) {
+                                                            MiniGlassPill("Next") { onRunSearch(searchOffset + 50) }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    PanelTab.CONSOLE -> {
+                                        Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                MiniGlassPill("All", isAccent = consoleFilter == null) { consoleFilter = null }
+                                                MiniGlassPill("Log", isAccent = consoleFilter == ConsoleLevel.LOG) { consoleFilter = ConsoleLevel.LOG }
+                                                MiniGlassPill("Warn", isAccent = consoleFilter == ConsoleLevel.WARN) { consoleFilter = ConsoleLevel.WARN }
+                                                MiniGlassPill("Err", isAccent = consoleFilter == ConsoleLevel.ERROR) { consoleFilter = ConsoleLevel.ERROR }
+                                                Spacer(Modifier.weight(1f))
+                                                MiniGlassPill("Clear", onClick = onClearConsole)
+                                            }
+                                            val filteredLogs = if (consoleFilter == null) consoleLogs else consoleLogs.filter { it.level == consoleFilter }
+                                            if (filteredLogs.isEmpty()) {
+                                                Text("No console logs yet.", color = palette.textMuted, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+                                            } else {
+                                                LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                                    items(filteredLogs, key = { it.id }, contentType = { "console_row" }) { row ->
+                                                        val col = when (row.level) {
+                                                            ConsoleLevel.ERROR -> palette.danger
+                                                            ConsoleLevel.WARN -> palette.warning
+                                                            ConsoleLevel.INFO -> palette.secondary
+                                                            ConsoleLevel.LOG -> palette.text
+                                                        }
+                                                        Text(
+                                                            text = "[${row.timestamp} ${row.level.label}] ${row.message} (${row.source})",
+                                                            color = col,
+                                                            fontSize = 10.sp,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.padding(vertical = 2.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    PanelTab.PREVIEW -> {
+                                        PreviewPane(
+                                            activeTab = activeTab,
+                                            workspaceRootUri = workspaceRootUri,
+                                            repo = repo,
+                                            indexHtmlUri = indexHtmlUri,
+                                            isExpanded = false,
+                                            onToggleExpand = {
+                                                onSyncBeforePreview()
+                                                onSetShowFullPreview(true)
+                                            },
+                                            onOpenIndexHtml = { uri -> onOpenQuickFile(uri) },
+                                            onConsoleLog = onConsoleLog,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Auto-hide accessory bar when no file tab is open or fullscreen preview is showing!
         if (prefs.showAccessoryBar && activeTab != null && !activeTab.isReadOnlyBinary && !showFullPreview) {
             GlassAccessoryBar(
+                enabledKeyIds = prefs.accessoryKeyOrder,
                 onInsert = { handle.insertText(it) },
                 onArrow = { handle.move(it) },
                 onUndo = { handle.undo() },
@@ -693,6 +773,29 @@ fun WorkbenchScreen(
             modifier = Modifier
                 .padding(bottom = 6.dp)
                 .clickable { onToggleEol() },
+        )
+    }
+
+    pendingDraftConflict?.let { conflict ->
+        AlertDialog(
+            onDismissRequest = { onResolveDraftConflict(false) },
+            title = { Text("Draft Recovery Conflict") },
+            text = {
+                Text(
+                    text = "'${conflict.title}' changed on disk while CS Code was closed. Recover your unsaved draft or keep the newer disk file?",
+                    fontSize = 12.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { onResolveDraftConflict(true) }) {
+                    Text("Recover Draft", color = palette.accent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { onResolveDraftConflict(false) }) {
+                    Text("Keep Disk File")
+                }
+            },
         )
     }
 
@@ -720,7 +823,6 @@ fun WorkbenchScreen(
         )
     }
 
-    // Inline Save dialog for Untitled tabs (zero forced SAF popup!)
     saveAsUntitledTab?.let { utab ->
         AlertDialog(
             onDismissRequest = { saveAsUntitledTab = null },

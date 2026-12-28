@@ -144,6 +144,7 @@ private fun TopPillButton(
 
 @Composable
 fun GlassAccessoryBar(
+    enabledKeyIds: List<String>,
     onInsert: (String) -> Unit,
     onArrow: (String) -> Unit,
     onUndo: () -> Unit,
@@ -153,19 +154,24 @@ fun GlassAccessoryBar(
     val palette = LocalCSPalette.current
     val tokens = LocalGlassTokens.current
     val hazeState = LocalHazeState.current
-    val middleSymbols = listOf(
-        "( )" to "()",
-        "[ ]" to "[]",
-        ";" to ";",
-        ":" to ":",
-        "\"" to "\"",
-        "'" to "'",
-        "< >" to "<>",
-        "/" to "/",
-        "\\" to "\\",
-        "Up" to "__UP__",
-        "Dn" to "__DOWN__",
-    )
+    val byId = dev.cscode.data.ALL_ACCESSORY_KEYS.associateBy { it.id }
+    val keys = enabledKeyIds.mapNotNull { byId[it] }
+    if (keys.isEmpty()) return
+
+    val trigger: (dev.cscode.data.AccessoryKeyDef) -> Unit = { k ->
+        when (k.kind) {
+            "arrow" -> onArrow(k.payload)
+            "undo" -> onUndo()
+            "redo" -> onRedo()
+            else -> onInsert(k.payload)
+        }
+    }
+
+    // Keep first up-to-3 keys pinned left & last Undo/Redo pinned right when present
+    val tail = keys.filter { it.id == "UNDO" || it.id == "REDO" }
+    val body = keys.filterNot { it.id == "UNDO" || it.id == "REDO" }
+    val pinnedLeft = body.take(5)
+    val middle = if (body.size > 5) body.drop(5) else emptyList()
 
     Row(
         modifier = modifier
@@ -176,14 +182,9 @@ fun GlassAccessoryBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        // Pinned left: Tab, { }, =, and cursor arrows (Save stays prominently on the tab bar!)
-        AccessoryChip(label = "Tab", isAccent = false) { onInsert("\t") }
-        AccessoryChip(label = "{}", isAccent = false) { onInsert("{}") }
-        AccessoryChip(label = "=", isAccent = false) { onInsert("=") }
-        AccessoryChip(label = "<", isAccent = false) { onArrow("LEFT") }
-        AccessoryChip(label = ">", isAccent = false) { onArrow("RIGHT") }
-
-        // Scrollable middle: remaining brackets & punctuation
+        pinnedLeft.forEach { k ->
+            AccessoryChip(label = k.label, isAccent = false) { trigger(k) }
+        }
         Row(
             modifier = Modifier
                 .weight(1f)
@@ -191,20 +192,13 @@ fun GlassAccessoryBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            middleSymbols.forEach { (label, payload) ->
-                AccessoryChip(label = label, isAccent = false) {
-                    when (payload) {
-                        "__UP__" -> onArrow("UP")
-                        "__DOWN__" -> onArrow("DOWN")
-                        else -> onInsert(payload)
-                    }
-                }
+            middle.forEach { k ->
+                AccessoryChip(label = k.label, isAccent = false) { trigger(k) }
             }
         }
-
-        // Pinned right: Undo, Redo
-        AccessoryChip(label = "Undo", isAccent = false, onClick = onUndo)
-        AccessoryChip(label = "Redo", isAccent = false, onClick = onRedo)
+        tail.forEach { k ->
+            AccessoryChip(label = k.label, isAccent = false) { trigger(k) }
+        }
     }
 }
 
