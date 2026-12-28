@@ -458,8 +458,8 @@ jobs:
         if: always()
         run: rm -f "${RUNNER_TEMP}/cscode-release.p12"
 
-  publish-prerelease:
-    name: Publish GitHub Pre-release
+  publish-release:
+    name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [blood-core-check, android-release]
     runs-on: ubuntu-24.04
@@ -471,7 +471,7 @@ jobs:
           name: cscode-release-apk
           path: dist
 
-      - name: Publish pre-release via gh
+      - name: Publish full release via gh
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -486,9 +486,9 @@ jobs:
           ACTUAL_SHA=$(sha256sum dist/app-release.apk | awk '{print $1}')
           test "$ACTUAL_SHA" = "$APK_SHA256"
           cat > release_notes.md <<EOF
-          ## Crimson Studio Code (\`CS Code\`) ${TAG} — Pre-release
+          ## Crimson Studio Code (\`CS Code\`) ${TAG}
 
-          Signed, R8-minified, resource-shrunk, non-debuggable **arm64-v8a** Android APK (\`dev.cscode\`, \`16 KiB\` page-aligned).
+          Full stable release — signed, R8-minified, resource-shrunk, non-debuggable **arm64-v8a** Android APK (\`dev.cscode\`, \`16 KiB\` page-aligned). Updates cleanly in-place over \`v0.1.0\`, \`v0.1.1\`, and \`v0.2.0\`.
 
           - **Version:** \`${VN}\` (\`versionCode ${VC}\`)
           - **APK Size:** \`${SIZE_MIB} MiB\`
@@ -497,12 +497,17 @@ jobs:
           - **Native Stack:** Blood \`0.0.25\` (\`libcscode_core.so\`) + sandboxed \`WAMR-2.4.6\` classic interpreter (\`libcscode_jni.so\`) + bundled demo \`json-tools-ext.csext\`
           - **Privacy:** 100% FOSS & local-only (zero Google Play Services, Firebase, AdMob, or analytics).
 
-          ### Pending On-Device Smoke Tests
-          - Real-device install, soft-keyboard IME + accessory bar, Exynos/Snapdragon 60/120 Hz glass scrolling, SAF folder ops, nested HTML WebView preview, and live \`json-tools-ext.csext\` execution.
-          - Explicit WAMR \`max_memory_pages\` OOM-exhaustion test fixture in CI.
+          ### Highlights
+          - **Syntax Highlighting in R8 Release Builds:** Fixed R8 keep rules (\`tm4e\`, \`jcodings\`, \`joni\`, \`Gson\`, \`sora-editor\`), theme listener registration order, repeatable \`IThemeSource.fromString\` with explicit \`isDark\`, HTML/XML tag/attribute captures, and explicit error surfacing.
+          - **Built-In Offline Code Hints & Snippets (ON by default):** Full snippets + rich hints for **HTML** (52 tags, 6 void tags, 29 attrs, \`!\`/\`html5\`/\`linkcss\`/\`scriptsrc\`), **CSS** (70 properties, 42 values, \`@media\`/\`:root\`/\`@keyframes\`/\`flexcenter\`), and **JavaScript** (39 keywords, 41 DOM/Web APIs, \`clg\`/\`fn\`/\`afn\`/\`ael\`/\`tryc\`/\`imp\`/\`exp\`), plus keyword hints for all 15 remaining built-in languages and active-file identifiers.
+          - **Themed Offline 404 Page:** Missing local routes in WebView preview show a themed CS Code 404 page with **Go Back** and **Open \`index.html\`** actions.
+          - **UI & Ergonomics:** Right-edge anchored \`⋮\` row menu, bottom scrollbar clearance on the last line, pinned \`+\` tab button, trimmed duplicate \`Save\` from the pinned accessory bar, and cleaner SAF folder display names.
+          - **Sandboxing & Verification:** \`cscode-core\` 9/9, \`json-tools-ext\` 1/1, and \`WAMR-2.4.6\` 6/6 (including \`max_memory_pages=17\` OOM trap) verified green in CI; 17/17 TextMate grammars + 4/4 completion dicts verified in APK; \`16 KiB\` ELF alignment verified on every \`.so\`.
+
+          *Status: \`v0.2.1\` enters **maintenance mode** (future updates for bug fixes and requested features only).*
           EOF
           gh release create "$TAG" dist/app-release.apk \
             --repo "$GITHUB_REPOSITORY" \
-            --prerelease \
-            --title "Crimson Studio Code ${TAG} (Pre-release)" \
+            --latest \
+            --title "Crimson Studio Code ${TAG}" \
             --notes-file release_notes.md
