@@ -4,7 +4,7 @@ project(cscode_jni C)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
-set(CSCODE_CORE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../cscode-core")
+set(CSCODE_CORE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../cscode-core")
 set(CSCODE_CORE_INCLUDE "${CSCODE_CORE_ROOT}/include")
 set(CSCODE_CORE_LIB "${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libcscode_core.so")
 
