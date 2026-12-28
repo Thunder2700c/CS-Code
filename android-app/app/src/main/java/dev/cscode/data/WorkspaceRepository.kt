@@ -256,10 +256,13 @@ class WorkspaceRepository(
         if (uri.scheme == "file") {
             return File(uri.path ?: uriString).name.ifBlank { uriString }
         }
+        val docName = runCatching { DocumentFile.fromTreeUri(context, uri)?.name }.getOrNull()
+        if (!docName.isNullOrBlank()) return docName
+        val decoded = runCatching { Uri.decode(uriString) }.getOrDefault(uriString)
         val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
             ?: runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
-        return docId?.substringAfterLast(':')?.substringAfterLast('/')?.ifBlank { "Workspace" }
-            ?: resolveDisplayName(uriString)
+        return docId?.substringAfterLast(':')?.substringAfterLast('/')?.ifBlank { null }
+            ?: decoded.substringAfterLast('/').ifBlank { "Workspace" }
     }
 
     suspend fun renameEntry(uriString: String, newName: String): Boolean =

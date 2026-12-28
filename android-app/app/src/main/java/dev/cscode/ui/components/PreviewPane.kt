@@ -252,7 +252,7 @@ fun PreviewPane(
                                     )
                                 }
                             }
-                            val root = workspaceRootUri ?: return notFoundResponse()
+                            val root = workspaceRootUri ?: return missingRouteResponse(request, rel, palette)
                             val mime = guessMime(rel)
                             val localFile = repo.resolveWorkspaceFile(root, rel)
                             if (localFile != null) {
@@ -260,10 +260,11 @@ fun PreviewPane(
                             }
                             val doc = repo.resolveWorkspaceDocument(root, rel)
                             if (doc != null) {
-                                val ins = ctx.contentResolver.openInputStream(doc.uri) ?: return notFoundResponse()
+                                val ins = ctx.contentResolver.openInputStream(doc.uri)
+                                    ?: return missingRouteResponse(request, rel, palette)
                                 return WebResourceResponse(mime, "UTF-8", ins)
                             }
-                            return notFoundResponse()
+                            return missingRouteResponse(request, rel, palette)
                         }
                     }
                     tag = ""
@@ -292,6 +293,73 @@ fun PreviewPane(
             },
         )
     }
+}
+
+private fun missingRouteResponse(
+    request: WebResourceRequest,
+    missingPath: String,
+    p: CSCodePalette,
+): WebResourceResponse {
+    val ext = missingPath.substringAfterLast('.', "").lowercase()
+    val isHtmlNav = request.isForMainFrame || ext == "html" || ext == "htm" || ext.isEmpty()
+    if (!isHtmlNav) return notFoundResponse()
+    val bg = colorHex(p.editorBg)
+    val card = colorHex(p.surfaceRaised)
+    val fg = colorHex(p.text)
+    val muted = colorHex(p.textMuted)
+    val accent = colorHex(p.accent)
+    val border = colorHex(p.border)
+    val safePath = escapeHtml(missingPath.ifBlank { "(empty path)" })
+    val html = """
+    <!doctype html>
+    <html lang="en">
+    <head>
+      <meta charset="utf-8" />
+      <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <title>404 — Not Found</title>
+      <style>
+        body {
+          margin: 0; min-height: 100vh; display: grid; place-items: center;
+          background: $bg; color: $fg; font-family: system-ui, sans-serif; padding: 20px; box-sizing: border-box;
+        }
+        .card {
+          width: 100%; max-width: 360px; padding: 22px; border-radius: 18px;
+          background: $card; border: 1px solid $border; text-align: center;
+        }
+        .code { font-family: monospace; font-size: 12px; color: $accent; font-weight: 700; letter-spacing: 0.08em; }
+        h1 { font-size: 18px; margin: 8px 0; }
+        p { font-family: monospace; font-size: 12px; color: $muted; word-break: break-word; line-height: 1.5; }
+        .actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-top: 16px; }
+        a, button {
+          font-family: monospace; font-size: 12px; font-weight: 600; text-decoration: none;
+          border-radius: 999px; padding: 8px 14px; cursor: pointer;
+          border: 1px solid $border; background: transparent; color: $fg;
+        }
+        .primary { background: $accent; border-color: $accent; color: #FFFFFF; }
+      </style>
+    </head>
+    <body>
+      <main class="card">
+        <div class="code">OFFLINE SANDBOX · 404</div>
+        <h1>Page Not Found</h1>
+        <p><strong>$safePath</strong> was not found in the active workspace.</p>
+        <div class="actions">
+          <button type="button" onclick="if (history.length > 1) { history.back(); } else { location.href='/index.html'; }">Go Back</button>
+          <a class="primary" href="/index.html">Open index.html</a>
+        </div>
+      </main>
+    </body>
+    </html>
+    """.trimIndent()
+    // HTTP 200 prevents WebView's Chromium shell from replacing our themed HTML with its raw error page.
+    return WebResourceResponse(
+        "text/html",
+        "UTF-8",
+        200,
+        "Not Found",
+        emptyMap(),
+        ByteArrayInputStream(html.toByteArray(Charsets.UTF_8)),
+    )
 }
 
 private fun notFoundResponse() = WebResourceResponse(

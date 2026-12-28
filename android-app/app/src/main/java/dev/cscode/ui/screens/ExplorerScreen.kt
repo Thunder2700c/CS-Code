@@ -416,79 +416,81 @@ fun ExplorerScreen(
                                 fontFamily = FontFamily.Monospace,
                                 modifier = Modifier.padding(end = 4.dp),
                             )
-                            Text(
-                                text = "⋮",
-                                color = palette.textMuted,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { menuEntryId = entry.id }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
-
-                        DropdownMenu(
-                            expanded = menuEntryId == entry.id,
-                            onDismissRequest = { menuEntryId = null },
-                        ) {
-                            if (isPreviewable) {
-                                DropdownMenuItem(
-                                    text = { Text("Live Preview", color = palette.accent, fontWeight = FontWeight.Bold) },
-                                    onClick = { menuEntryId = null; onLivePreviewFile(entry) },
+                            // Wrap Menu + `⋮` inside their own Box so DropdownMenu anchors on the RIGHT edge!
+                            Box {
+                                Text(
+                                    text = "⋮",
+                                    color = palette.textMuted,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { menuEntryId = entry.id }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
                                 )
+                                DropdownMenu(
+                                    expanded = menuEntryId == entry.id,
+                                    onDismissRequest = { menuEntryId = null },
+                                ) {
+                                    if (isPreviewable) {
+                                        DropdownMenuItem(
+                                            text = { Text("Live Preview", color = palette.accent, fontWeight = FontWeight.Bold) },
+                                            onClick = { menuEntryId = null; onLivePreviewFile(entry) },
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text(if (entry.isDirectory) "Open Folder" else "Open") },
+                                        onClick = {
+                                            menuEntryId = null
+                                            if (entry.isDirectory) onNavigateIntoDir(entry) else onOpenFile(entry)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Rename") },
+                                        onClick = {
+                                            menuEntryId = null
+                                            renameTarget = entry
+                                            val dot = entry.name.lastIndexOf('.')
+                                            val stemEnd = if (!entry.isDirectory && dot > 0) dot else entry.name.length
+                                            renameField = TextFieldValue(entry.name, TextRange(0, stemEnd))
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Duplicate") },
+                                        onClick = { menuEntryId = null; onDuplicateEntry(entry) },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Copy") },
+                                        onClick = { menuEntryId = null; onCopy(listOf(entry)) },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Cut") },
+                                        onClick = { menuEntryId = null; onCut(listOf(entry)) },
+                                    )
+                                    if (!entry.isDirectory) {
+                                        DropdownMenuItem(
+                                            text = { Text("Open With / Share") },
+                                            onClick = { menuEntryId = null; onShareFile(entry) },
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("Select Multiple") },
+                                        onClick = {
+                                            menuEntryId = null
+                                            onSetMultiSelect(true)
+                                            onToggleSelect(entry.uriString)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Delete", color = palette.danger) },
+                                        onClick = {
+                                            menuEntryId = null
+                                            val list = listOf(entry.uriString)
+                                            if (confirmDelete) deleteTargets = list else onDelete(list)
+                                        },
+                                    )
+                                }
                             }
-                            DropdownMenuItem(
-                                text = { Text(if (entry.isDirectory) "Open Folder" else "Open") },
-                                onClick = {
-                                    menuEntryId = null
-                                    if (entry.isDirectory) onNavigateIntoDir(entry) else onOpenFile(entry)
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Rename") },
-                                onClick = {
-                                    menuEntryId = null
-                                    renameTarget = entry
-                                    val dot = entry.name.lastIndexOf('.')
-                                    val stemEnd = if (!entry.isDirectory && dot > 0) dot else entry.name.length
-                                    renameField = TextFieldValue(entry.name, TextRange(0, stemEnd))
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Duplicate") },
-                                onClick = { menuEntryId = null; onDuplicateEntry(entry) },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Copy") },
-                                onClick = { menuEntryId = null; onCopy(listOf(entry)) },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Cut") },
-                                onClick = { menuEntryId = null; onCut(listOf(entry)) },
-                            )
-                            if (!entry.isDirectory) {
-                                DropdownMenuItem(
-                                    text = { Text("Open With / Share") },
-                                    onClick = { menuEntryId = null; onShareFile(entry) },
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = { Text("Select Multiple") },
-                                onClick = {
-                                    menuEntryId = null
-                                    onSetMultiSelect(true)
-                                    onToggleSelect(entry.uriString)
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Delete", color = palette.danger) },
-                                onClick = {
-                                    menuEntryId = null
-                                    val list = listOf(entry.uriString)
-                                    if (confirmDelete) deleteTargets = list else onDelete(list)
-                                },
-                            )
                         }
                     }
                 }

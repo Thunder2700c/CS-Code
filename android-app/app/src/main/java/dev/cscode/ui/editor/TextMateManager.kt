@@ -2,6 +2,7 @@ package dev.cscode.ui.editor
 
 import android.content.Context
 import android.graphics.Typeface
+import android.util.Log
 import dev.cscode.ui.theme.CSCodePalette
 import io.github.rosemoe.sora.langs.textmate.TextMateColorScheme
 import io.github.rosemoe.sora.langs.textmate.TextMateLanguage
@@ -11,14 +12,21 @@ import io.github.rosemoe.sora.langs.textmate.registry.model.DefaultGrammarDefini
 import io.github.rosemoe.sora.langs.textmate.registry.model.ThemeModel
 import org.eclipse.tm4e.core.registry.IGrammarSource
 import org.eclipse.tm4e.core.registry.IThemeSource
-import java.io.ByteArrayInputStream
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Loads CS Code's 17 bundled MIT-licensed `.tmLanguage.json` grammars and synthesizes
  * matching VS Code-compatible TextMate color themes from any of the 11 [CSCodePalette]s.
+ *
+ * Key invariants verified against `sora-editor:0.24.4`:
+ * 1. Initialize [GrammarRegistry.getInstance] BEFORE loading themes into [ThemeRegistry]
+ *    so `GrammarRegistry`'s `ThemeChangeListener` receives the active theme's color map.
+ * 2. Use [IThemeSource.fromString] (never a one-shot `InputStream`) and set `themeModel.isDark`.
+ * 3. Log and surface any grammar/theme error cleanly instead of swallowing to monochrome white.
  */
 object TextMateManager {
+    private const val TAG = "CSCodeTextMate"
+
     private val grammarFileByLang = mapOf(
         "HTML" to "html.tmLanguage.json",
         "CSS" to "css.tmLanguage.json",
@@ -43,6 +51,8 @@ object TextMateManager {
     private val themeCache = ConcurrentHashMap<String, ThemeModel>()
     private val scopeCache = ConcurrentHashMap<String, String>()
     @Volatile private var jetBrainsRegular: Typeface? = null
+    @Volatile var lastError: String? = null
+        private set
 
     fun resolveTypeface(context: Context, fontFamily: String): Typeface {
         if (fontFamily == "jetbrains") {
@@ -58,26 +68,41 @@ object TextMateManager {
         return Typeface.MONOSPACE
     }
 
+    private fun ensureRegistriesSynced(palette: CSCodePalette): Pair<GrammarRegistry, ThemeRegistry> {
+        // CRITICAL: Initialize GrammarRegistry FIRST so its ThemeChangeListener is registered!
+        val grammarRegistry = GrammarRegistry.getInstance()
+        val themeRegistry = ThemeRegistry.getInstance()
+        val model = buildThemeModel(palette)
+        themeRegistry.loadTheme(model, true)
+        grammarRegistry.setTheme(model)
+        return grammarRegistry to themeRegistry
+    }
+
     fun buildThemeModel(palette: CSCodePalette): ThemeModel {
-        themeCache[palette.id]?.let { return it }
+        themeCache[palette.id]?.let { existing ->
+            if (existing.isLoaded) return existing
+        }
         val json = buildThemeJson(palette)
-        val source = IThemeSource.fromInputStream(
-            ByteArrayInputStream(json.toByteArray(Charsets.UTF_8)),
-            "${palette.id}.json",
-            Charsets.UTF_8,
-        )
-        return ThemeModel(source, palette.id).also { model ->
+        val source = IThemeSource.fromString(IThemeSource.ContentType.JSON, json)
+        return ThemeModel(source, palette.id).apply {
+            isDark = palette.isDark
+            load()
+        }.also { model ->
             themeCache[palette.id] = model
         }
     }
 
     fun createColorScheme(palette: CSCodePalette): TextMateColorScheme? {
-        return runCatching {
-            val registry = ThemeRegistry.getInstance()
+        return try {
+            val (_, themeRegistry) = ensureRegistriesSynced(palette)
             val model = buildThemeModel(palette)
-            registry.loadTheme(model, true)
-            TextMateColorScheme.create(registry)
-        }.getOrNull()
+            lastError = null
+            TextMateColorScheme.create(themeRegistry, model)
+        } catch (t: Throwable) {
+            lastError = "Theme load failed (${palette.id}): ${t.message ?: t::class.simpleName}"
+            Log.e(TAG, lastError!!, t)
+            null
+        }
     }
 
     fun createLanguage(
@@ -88,27 +113,33 @@ object TextMateManager {
         insertSpaces: Boolean,
     ): TextMateLanguage? {
         val assetFile = grammarFileByLang[languageLabel] ?: return null
-        return runCatching {
-            val themeModel = buildThemeModel(palette)
-            val themeRegistry = ThemeRegistry.getInstance()
-            themeRegistry.loadTheme(themeModel, true)
-            val grammarRegistry = GrammarRegistry.getInstance()
+        return try {
+            val (grammarRegistry, themeRegistry) = ensureRegistriesSynced(palette)
             val scopeName = scopeCache.getOrPut(assetFile) {
-                val stream = context.assets.open("textmate/$assetFile")
-                val grammarSource = IGrammarSource.fromInputStream(stream, assetFile, Charsets.UTF_8)
-                val def = DefaultGrammarDefinition.withGrammarSource(
-                    grammarSource,
-                    assetFile.removeSuffix(".tmLanguage.json"),
-                    null,
-                )
-                grammarRegistry.loadGrammar(def).scopeName
+                context.assets.open("textmate/$assetFile").use { stream ->
+                    val grammarSource = IGrammarSource.fromInputStream(stream, assetFile, Charsets.UTF_8)
+                    val def = DefaultGrammarDefinition.withGrammarSource(
+                        grammarSource,
+                        assetFile.removeSuffix(".tmLanguage.json"),
+                        null,
+                    )
+                    val loaded = grammarRegistry.loadGrammar(def)
+                    loaded.scopeName ?: error("Grammar '$assetFile' returned null scopeName")
+                }
             }
+            // Ensure theme color map is synced after grammar registration
+            grammarRegistry.setTheme(buildThemeModel(palette))
+            lastError = null
             TextMateLanguage.create(scopeName, grammarRegistry, themeRegistry, false).apply {
                 setTabSize(tabSize)
                 useTab(!insertSpaces)
                 isAutoCompleteEnabled = false
             }
-        }.getOrNull()
+        } catch (t: Throwable) {
+            lastError = "Grammar load failed ($assetFile): ${t.message ?: t::class.simpleName}"
+            Log.e(TAG, lastError!!, t)
+            null
+        }
     }
 
     private fun androidx.compose.ui.graphics.Color.hex(): String {
@@ -122,11 +153,12 @@ object TextMateManager {
         val kw = if (p.isDark) "#FB7185" else "#BE123C"
         val str = if (p.isDark) "#86EFAC" else "#15803D"
         val num = if (p.isDark) "#FCD34D" else "#B45309"
-        val type = if (p.isDark) "#7DD3FC" else "#0369A1"
-        val fn = if (p.isDark) "#E2E8F0" else "#0F172A"
+        val tag = if (p.isDark) "#7DD3FC" else "#0369A1"
+        val fn = if (p.isDark) "#F9A8D4" else "#9D174D"
         val prop = if (p.isDark) "#93C5FD" else "#1D4ED8"
+        val punct = if (p.isDark) "#94A3B8" else "#64748B"
         val cmt = p.textMuted.hex()
-        val op = if (p.isDark) "#CBD5E1" else "#475569"
+        val op = if (p.isDark) "#FDA4AF" else "#9F1239"
         val bg = p.editorBg.hex()
         val fg = p.text.hex()
         val gutter = p.gutterBg.hex()
@@ -150,17 +182,18 @@ object TextMateManager {
             "editorWidget.border": "$border"
           },
           "tokenColors": [
-            { "scope": ["comment"], "settings": { "foreground": "$cmt", "fontStyle": "italic" } },
-            { "scope": ["keyword", "storage.type", "markup.heading"], "settings": { "foreground": "$kw" } },
+            { "scope": ["comment", "punctuation.definition.comment"], "settings": { "foreground": "$cmt", "fontStyle": "italic" } },
+            { "scope": ["keyword", "storage.type", "meta.tag.sgml", "markup.heading"], "settings": { "foreground": "$kw" } },
             { "scope": ["keyword.operator"], "settings": { "foreground": "$op" } },
+            { "scope": ["punctuation.definition.tag", "punctuation.separator", "punctuation.terminator"], "settings": { "foreground": "$punct" } },
             { "scope": ["string", "markup.inline.raw"], "settings": { "foreground": "$str" } },
-            { "scope": ["constant.numeric", "constant.language", "constant.other"], "settings": { "foreground": "$num" } },
-            { "scope": ["entity.name.tag", "entity.name.section", "support.class", "variable.language"], "settings": { "foreground": "$type" } },
+            { "scope": ["constant.numeric", "constant.language", "constant.other", "constant.character"], "settings": { "foreground": "$num" } },
+            { "scope": ["entity.name.tag", "entity.name.section", "support.class", "variable.language"], "settings": { "foreground": "$tag" } },
             { "scope": ["entity.name.function", "support.function"], "settings": { "foreground": "$fn" } },
             { "scope": ["support.type.property-name", "entity.other.attribute-name", "variable.other"], "settings": { "foreground": "$prop" } },
             { "scope": ["markup.bold"], "settings": { "fontStyle": "bold", "foreground": "$kw" } },
             { "scope": ["markup.italic"], "settings": { "fontStyle": "italic" } },
-            { "scope": ["markup.underline.link"], "settings": { "foreground": "$type" } }
+            { "scope": ["markup.underline.link"], "settings": { "foreground": "$tag" } }
           ]
         }
         """.trimIndent()

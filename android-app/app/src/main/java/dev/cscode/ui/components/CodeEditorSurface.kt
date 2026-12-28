@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -111,6 +112,7 @@ fun CodeEditorSurface(
     handle: EditorHandle,
     onTextChanged: (String) -> Unit,
     onCursorChanged: (Int, Int) -> Unit,
+    onHighlightError: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -134,7 +136,7 @@ fun CodeEditorSurface(
             .border(1.dp, palette.border, shape),
     ) {
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().padding(bottom = 8.dp),
             factory = { ctx ->
                 CodeEditor(ctx).apply {
                     layoutParams = ViewGroup.LayoutParams(
@@ -143,6 +145,8 @@ fun CodeEditorSurface(
                     )
                     typefaceText = resolvedTypeface
                     typefaceLineNumber = resolvedTypeface
+                    // Extra vertical scroll space keeps the last line comfortably above the horizontal scrollbar
+                    setVerticalExtraSpaceFactor(0.55f)
                     subscribeEvent(ContentChangeEvent::class.java) { _, _ ->
                         if (!ignoreCallback[0]) {
                             onTextChanged(this.text.toString())
@@ -167,7 +171,12 @@ fun CodeEditorSurface(
                 val langKey = "$languageLabel|$tabSize|$insertSpaces|${palette.id}"
                 if (lastLangKey[0] != langKey) {
                     val tmLang = TextMateManager.createLanguage(context, languageLabel, palette, tabSize, insertSpaces)
-                    view.setEditorLanguage(tmLang ?: EmptyLanguage())
+                    if (tmLang != null) {
+                        view.setEditorLanguage(tmLang)
+                    } else {
+                        TextMateManager.lastError?.let(onHighlightError)
+                        view.setEditorLanguage(EmptyLanguage())
+                    }
                     lastLangKey[0] = langKey
                     lastThemeId[0] = "" // force color scheme re-sync
                 } else {
@@ -178,7 +187,7 @@ fun CodeEditorSurface(
                 }
 
                 if (lastThemeId[0] != palette.id) {
-                    applyThemeScheme(view, palette)
+                    applyThemeScheme(view, palette, onHighlightError)
                     lastThemeId[0] = palette.id
                 }
 
@@ -222,8 +231,11 @@ fun CodeEditorSurface(
     }
 }
 
-private fun applyThemeScheme(editor: CodeEditor, p: CSCodePalette) {
-    val scheme = TextMateManager.createColorScheme(p) ?: EditorColorScheme()
+private fun applyThemeScheme(editor: CodeEditor, p: CSCodePalette, onHighlightError: (String) -> Unit) {
+    val scheme = TextMateManager.createColorScheme(p) ?: run {
+        TextMateManager.lastError?.let(onHighlightError)
+        EditorColorScheme()
+    }
     scheme.setColor(EditorColorScheme.WHOLE_BACKGROUND, p.editorBg.toArgb())
     scheme.setColor(EditorColorScheme.LINE_NUMBER_BACKGROUND, p.gutterBg.toArgb())
     scheme.setColor(EditorColorScheme.LINE_NUMBER, p.textMuted.copy(alpha = 0.55f).toArgb())
@@ -235,6 +247,9 @@ private fun applyThemeScheme(editor: CodeEditor, p: CSCodePalette) {
     scheme.setColor(EditorColorScheme.SELECTION_HANDLE, p.accent.toArgb())
     scheme.setColor(EditorColorScheme.SELECTED_TEXT_BACKGROUND, p.accent.copy(alpha = 0.24f).toArgb())
     scheme.setColor(EditorColorScheme.HIGHLIGHTED_DELIMITERS_FOREGROUND, p.secondary.toArgb())
+    scheme.setColor(EditorColorScheme.SCROLL_BAR_TRACK, android.graphics.Color.TRANSPARENT)
+    scheme.setColor(EditorColorScheme.SCROLL_BAR_THUMB, p.textMuted.copy(alpha = 0.38f).toArgb())
+    scheme.setColor(EditorColorScheme.SCROLL_BAR_THUMB_PRESSED, p.accent.copy(alpha = 0.72f).toArgb())
     scheme.setColor(EditorColorScheme.PROBLEM_ERROR, p.danger.toArgb())
     scheme.setColor(EditorColorScheme.PROBLEM_WARNING, p.warning.toArgb())
     editor.colorScheme = scheme

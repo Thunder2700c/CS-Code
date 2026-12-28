@@ -402,6 +402,38 @@ jobs:
                       sys.exit(1)
           PY
 
+          echo "--- Verify packaged TextMate grammars & R8 mapping retention ---"
+          python3 - "$APK" "android-app/app/build/outputs/mapping/release/mapping.txt" <<'PY'
+          import json, sys, zipfile
+          apk, map_path = sys.argv[1], sys.argv[2]
+          with zipfile.ZipFile(apk) as zf:
+              gms = sorted(n for n in zf.namelist() if n.startswith("assets/textmate/") and n.endswith(".tmLanguage.json"))
+              print(f"Found {len(gms)} packaged TextMate grammars:")
+              if len(gms) < 17:
+                  print("FAIL: expected 17 TextMate grammars in APK!")
+                  sys.exit(1)
+              for g in gms:
+                  data = json.loads(zf.read(g).decode("utf-8"))
+                  assert "scopeName" in data and "patterns" in data, f"Invalid grammar {g}"
+              print("OK: all 17 TextMate grammars present and valid JSON in release APK")
+          with open(map_path, "r", encoding="utf-8") as mf:
+              mtxt = mf.read()
+          required = [
+              "io.github.rosemoe.sora.langs.textmate.TextMateLanguage",
+              "io.github.rosemoe.sora.langs.textmate.TextMateColorScheme",
+              "org.eclipse.tm4e.core.internal.theme.Theme",
+              "org.eclipse.tm4e.core.internal.parser.TMParserJSON",
+              "org.jcodings.specific.UTF8Encoding",
+              "org.joni.Regex",
+              "com.google.gson.Gson",
+          ]
+          missing = [cls for cls in required if cls + " -> " + cls + ":" not in mtxt]
+          if missing:
+              print("FAIL: R8 renamed or stripped required TextMate class(es):", missing)
+              sys.exit(1)
+          print(f"OK: R8 mapping.txt retains all {len(required)} core TextMate/TM4E/Joni/Gson classes un-obfuscated")
+          PY
+
       - name: Upload signed release APK artifact
         uses: actions/upload-artifact@v7
         with:

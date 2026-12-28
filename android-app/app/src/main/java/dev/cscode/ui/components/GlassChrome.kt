@@ -144,26 +144,22 @@ private fun TopPillButton(
 
 @Composable
 fun GlassAccessoryBar(
-    isModified: Boolean,
     onInsert: (String) -> Unit,
     onArrow: (String) -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
-    onSave: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalCSPalette.current
     val tokens = LocalGlassTokens.current
     val hazeState = LocalHazeState.current
     val middleSymbols = listOf(
-        "{ }" to "{}",
         "( )" to "()",
         "[ ]" to "[]",
         ";" to ";",
         ":" to ":",
         "\"" to "\"",
         "'" to "'",
-        "=" to "=",
         "< >" to "<>",
         "/" to "/",
         "\\" to "\\",
@@ -180,12 +176,14 @@ fun GlassAccessoryBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        // Pinned left: Tab + Left/Right cursor nudge (never buried!)
+        // Pinned left: Tab, { }, =, and cursor arrows (Save stays prominently on the tab bar!)
         AccessoryChip(label = "Tab", isAccent = false) { onInsert("\t") }
+        AccessoryChip(label = "{}", isAccent = false) { onInsert("{}") }
+        AccessoryChip(label = "=", isAccent = false) { onInsert("=") }
         AccessoryChip(label = "<", isAccent = false) { onArrow("LEFT") }
         AccessoryChip(label = ">", isAccent = false) { onArrow("RIGHT") }
 
-        // Scrollable middle: brackets & punctuation
+        // Scrollable middle: remaining brackets & punctuation
         Row(
             modifier = Modifier
                 .weight(1f)
@@ -204,10 +202,9 @@ fun GlassAccessoryBar(
             }
         }
 
-        // Pinned right: Undo, Redo, Save (always reachable in one thumb tap!)
+        // Pinned right: Undo, Redo
         AccessoryChip(label = "Undo", isAccent = false, onClick = onUndo)
         AccessoryChip(label = "Redo", isAccent = false, onClick = onRedo)
-        AccessoryChip(label = "Save", isAccent = isModified, onClick = onSave)
     }
 }
 

@@ -121,10 +121,30 @@ int main(int argc, char **argv) {
         fprintf(stderr, "FAIL: expected trap on 50-instruction budget, got rc=%d plugin_rc=%d err=%s\n", rc, plugin_rc, err);
         return 1;
     }
-    printf("PASS [5/5] instruction limit trap -> rc=%d msg='%s'\n", rc, err);
+    printf("PASS [5/6] instruction limit trap -> rc=%d msg='%s'\n", rc, err);
+
+    /* 6. Linear memory page cap (17 pages ~= 1.06 MiB) blocks over-cap 1.2 MiB allocation */
+    size_t big_len = 1200000u;
+    uint8_t *big_in = (uint8_t *)malloc(big_len);
+    assert(big_in != NULL);
+    memset(big_in, ' ', big_len);
+    big_in[0] = '{';
+    big_in[big_len - 1u] = '}';
+    memset(err, 0, sizeof(err));
+    rc = cscode_wamr_call_doc_fn(
+        "dev.cscode.json-tools", wasm, wasm_len, "ext_format_json",
+        big_in, big_len,
+        17u, 5000000, 2500u, out, sizeof(out) - 1, &out_written, &plugin_rc, err, sizeof(err)
+    );
+    free(big_in);
+    if (rc != CSCODE_WAMR_ERR_ALLOC && rc != CSCODE_WAMR_ERR_TRAP) {
+        fprintf(stderr, "FAIL: expected OOM/trap under 17-page cap for 1.2 MiB input, got rc=%d plugin_rc=%d err=%s\n", rc, plugin_rc, err);
+        return 1;
+    }
+    printf("PASS [6/6] max_memory_pages=17 cap -> rc=%d msg='%s'\n", rc, err);
 
     cscode_wamr_evict_all();
     free(wasm);
-    printf("OK: all 5 WAMR-2.4.6 sandbox smoke checks passed\n");
+    printf("OK: all 6 WAMR-2.4.6 sandbox smoke checks passed\n");
     return 0;
 }

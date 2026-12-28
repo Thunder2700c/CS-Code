@@ -9,22 +9,28 @@
     native <methods>;
 }
 
-# sora-editor (LGPL-2.1) & language-textmate (targeted reflection keeps only; no blanket keep-all)
+# sora-editor (LGPL-2.1) & language-textmate (exact classes used for TextMate grammars/themes)
 -keep class io.github.rosemoe.sora.widget.CodeEditor {
     public <init>(android.content.Context);
     public <init>(android.content.Context, android.util.AttributeSet);
 }
 -keep class io.github.rosemoe.sora.event.** { *; }
--keep class io.github.rosemoe.sora.langs.textmate.registry.model.** { *; }
+-keep class io.github.rosemoe.sora.langs.textmate.** { *; }
 -dontwarn io.github.rosemoe.sora.**
--keepclassmembers class org.eclipse.tm4e.** { *; }
--keep class org.jcodings.specific.** { public static final *; }
--keep class org.joni.Syntax { public static final *; }
+-dontwarn io.github.rosemoe.oniguruma.OnigNative
+
+# TM4E grammar/theme parser & Joni/JCodings regex engine (used by language-textmate 0.24.4)
+-keep class org.eclipse.tm4e.** { *; }
+-keep class org.jcodings.** { *; }
+-keep class org.joni.** { *; }
+-dontwarn org.eclipse.tm4e.**
+-dontwarn org.jcodings.**
+-dontwarn org.joni.**
+
 -keepattributes Signature, *Annotation*, InnerClasses, EnclosingMethod
 
-# Gson & SnakeYAML Engine reflection metadata (language-textmate grammars)
--keep class com.google.gson.reflect.TypeToken { *; }
--keep class * extends com.google.gson.reflect.TypeToken
+# Gson & SnakeYAML Engine reflection metadata (TMParserJSON / language configs)
+-keep class com.google.gson.** { *; }
 -keep class org.snakeyaml.engine.v2.** { *; }
 -dontwarn org.snakeyaml.**
 

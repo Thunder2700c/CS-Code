@@ -12,28 +12,52 @@
       "end": "-->"
     },
     {
-      "name": "meta.tag.html",
-      "begin": "</?[a-zA-Z][a-zA-Z0-9:-]*",
-      "end": "/?>",
+      "name": "meta.tag.sgml.doctype.html",
+      "begin": "(?i)<!DOCTYPE",
+      "end": ">",
+      "beginCaptures": {
+        "0": { "name": "keyword.control.doctype.html" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.tag.end.html" }
+      },
       "patterns": [
         {
-          "name": "string.quoted.double",
+          "name": "entity.name.tag.doctype.html",
+          "match": "[a-zA-Z0-9_-]+"
+        }
+      ]
+    },
+    {
+      "name": "meta.tag.html",
+      "begin": "(</?)([a-zA-Z][a-zA-Z0-9:-]*)",
+      "end": "(/?>)",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.tag.begin.html" },
+        "2": { "name": "entity.name.tag.html" }
+      },
+      "endCaptures": {
+        "1": { "name": "punctuation.definition.tag.end.html" }
+      },
+      "patterns": [
+        {
+          "name": "string.quoted.double.html",
           "begin": "\"",
           "end": "\"",
           "patterns": [
             {
-              "name": "constant.character.escape",
+              "name": "constant.character.escape.html",
               "match": "\\\\."
             }
           ]
         },
         {
-          "name": "string.quoted.single",
+          "name": "string.quoted.single.html",
           "begin": "'",
           "end": "'",
           "patterns": [
             {
-              "name": "constant.character.escape",
+              "name": "constant.character.escape.html",
               "match": "\\\\."
             }
           ]
@@ -43,8 +67,8 @@
           "match": "\\b[a-zA-Z_:][a-zA-Z0-9_.:-]*(?=\\s*=)"
         },
         {
-          "name": "entity.name.tag.html",
-          "match": "[a-zA-Z0-9:-]+"
+          "name": "keyword.operator.assignment.html",
+          "match": "="
         }
       ]
     },

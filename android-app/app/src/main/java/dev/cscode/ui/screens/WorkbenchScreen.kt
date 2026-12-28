@@ -247,10 +247,12 @@ fun WorkbenchScreen(
                         }
                     }
                 }
-                MiniGlassPill("+", isAccent = tabs.isEmpty(), onClick = onNewUntitled)
             }
+            Spacer(Modifier.width(4.dp))
+            // Pinned `+` button so New Untitled is always visible even with 2+ open tabs!
+            MiniGlassPill("+", isAccent = tabs.isEmpty(), onClick = onNewUntitled)
             if (activeTab != null) {
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(3.dp))
                 if (activeTab.languageLabel == "JSON") {
                     MiniGlassPill("Fmt", onClick = onFormatJson)
                     Spacer(Modifier.width(3.dp))
@@ -449,6 +451,9 @@ fun WorkbenchScreen(
                         handle = handle,
                         onTextChanged = onContentChanged,
                         onCursorChanged = onCursorChanged,
+                        onHighlightError = { err ->
+                            onConsoleLog(ConsoleLevel.ERROR, err, "TextMate")
+                        },
                     )
                 }
             }
@@ -670,19 +675,10 @@ fun WorkbenchScreen(
         // Auto-hide accessory bar when no file tab is open or fullscreen preview is showing!
         if (prefs.showAccessoryBar && activeTab != null && !activeTab.isReadOnlyBinary && !showFullPreview) {
             GlassAccessoryBar(
-                isModified = activeTab.isModified || activeTab.isUntitled,
                 onInsert = { handle.insertText(it) },
                 onArrow = { handle.move(it) },
                 onUndo = { handle.undo() },
                 onRedo = { handle.redo() },
-                onSave = {
-                    if (activeTab.isUntitled) {
-                        saveAsInput = "${activeTab.title.lowercase()}.txt"
-                        saveAsUntitledTab = activeTab
-                    } else {
-                        onSave()
-                    }
-                },
             )
         }
 
@@ -790,7 +786,7 @@ private fun MiniGlassPill(
             .background(if (isAccent) palette.accentSoft else palette.surfaceRaised.copy(alpha = 0.72f))
             .border(1.dp, if (isAccent) palette.accent else palette.border.copy(alpha = 0.55f), shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
