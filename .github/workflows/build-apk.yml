@@ -1,10 +1,9 @@
-name: Build & Verify CS Code (M4 WAMR + Linked Blood Core)
+name: Build, Verify & Release CS Code (arm64-v8a)
 
 on:
   push:
     branches: [main]
-  pull_request:
-    branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -16,13 +15,14 @@ env:
   GRADLE_VERSION: "8.13"
   WAMR_VERSION: "WAMR-2.4.6"
   WAMR_SHA256: "6a8de3f74671a72698b4bd61a96c1ce8966db077b2adad7b720757cfd9caff62"
+  VERSION_CODE_OFFSET: "100"
 
 jobs:
   blood-core-check:
     name: Blood Core, .csext & WAMR Sandbox Smoke Test (Linux)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install host toolchain
         run: |
@@ -31,7 +31,7 @@ jobs:
 
       - name: Cache pinned Blood ${{ env.BLOOD_VERSION }}
         id: blood-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.blood
           key: blood-linux-x86_64-${{ env.BLOOD_VERSION }}
@@ -47,7 +47,7 @@ jobs:
 
       - name: Cache pinned ${{ env.WAMR_VERSION }} source tarball
         id: wamr-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: third_party/wamr
           key: wamr-src-${{ env.WAMR_VERSION }}-${{ env.WAMR_SHA256 }}
@@ -138,11 +138,55 @@ jobs:
           blood build cscode_core --emit cdylib --emit-header include/cscode_core.h -o build/libcscode_core.so
           ls -lh build/libcscode_core.so include/cscode_core.h
 
-  android-compile-check:
-    name: Android Compile-Only Check (arm64-v8a, Linked Blood + WAMR)
+  android-release:
+    name: Signed R8 Release APK (arm64-v8a, Linked Blood + WAMR)
     runs-on: ubuntu-24.04
+    outputs:
+      version_code: ${{ steps.meta.outputs.version_code }}
+      version_name: ${{ steps.meta.outputs.version_name }}
+      apk_size_bytes: ${{ steps.verify.outputs.apk_size_bytes }}
+      apk_size_mib: ${{ steps.verify.outputs.apk_size_mib }}
+      apk_sha256: ${{ steps.verify.outputs.apk_sha256 }}
+      cert_sha256: ${{ steps.verify.outputs.cert_sha256 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+
+      - name: Compute monotonic versionCode & versionName
+        id: meta
+        run: |
+          set -euo pipefail
+          VC=$(( VERSION_CODE_OFFSET + GITHUB_RUN_NUMBER ))
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VN="${GITHUB_REF_NAME#v}"
+          else
+            VN="0.1.0-build.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "version_code=${VC}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VN}" >> "$GITHUB_OUTPUT"
+          echo "Computed versionCode=${VC} versionName=${VN}"
+
+      - name: Validate & decode permanent signing keystore (fail loudly if missing)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          MISSING=()
+          [[ -z "${ANDROID_KEYSTORE_BASE64}" ]] && MISSING+=("ANDROID_KEYSTORE_BASE64")
+          [[ -z "${ANDROID_KEYSTORE_PASSWORD}" ]] && MISSING+=("ANDROID_KEYSTORE_PASSWORD")
+          [[ -z "${ANDROID_KEY_ALIAS}" ]] && MISSING+=("ANDROID_KEY_ALIAS")
+          [[ -z "${ANDROID_KEY_PASSWORD}" ]] && MISSING+=("ANDROID_KEY_PASSWORD")
+          if (( ${#MISSING[@]} > 0 )); then
+            echo "::error::Missing required signing secret(s): ${MISSING[*]}"
+            exit 1
+          fi
+          KS_FILE="${RUNNER_TEMP}/cscode-release.p12"
+          printf "%s" "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${KS_FILE}"
+          chmod 600 "${KS_FILE}"
+          test -s "${KS_FILE}"
+          echo "Decoded permanent PKCS12 keystore cleanly ($(stat -c%s "${KS_FILE}") bytes)"
 
       - name: Install host Clang/LLD for Blood cross-compile
         run: |
@@ -151,7 +195,7 @@ jobs:
 
       - name: Cache pinned Blood ${{ env.BLOOD_VERSION }}
         id: blood-cache-android
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.blood
           key: blood-linux-x86_64-${{ env.BLOOD_VERSION }}
@@ -167,7 +211,7 @@ jobs:
 
       - name: Cache pinned ${{ env.WAMR_VERSION }} source tarball
         id: wamr-cache-android
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: third_party/wamr
           key: wamr-src-${{ env.WAMR_VERSION }}-${{ env.WAMR_SHA256 }}
@@ -185,18 +229,18 @@ jobs:
           rm -f /tmp/wamr.tar.gz
 
       - name: Set up JDK 17 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Set up Android SDK 36 & NDK r28
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: "platforms;android-36 build-tools;36.0.0 cmake;3.22.1 ndk;${{ env.NDK_VERSION }}"
 
       - name: Set up Gradle ${{ env.GRADLE_VERSION }}
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
 
@@ -243,32 +287,83 @@ jobs:
           fi
           echo "OK: zero proprietary/Play Services dependencies in build files"
 
-      - name: Compile Kotlin & assembleDebug (Linked Blood + WAMR-2.4.6, verification only)
+      - name: Build signed R8 release APK & audit releaseRuntimeClasspath
         working-directory: android-app
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/cscode-release.p12
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VC: ${{ steps.meta.outputs.version_code }}
+          VN: ${{ steps.meta.outputs.version_name }}
         run: |
           set -euo pipefail
           test -f app/src/main/jniLibs/arm64-v8a/libcscode_core.so
           test -f ../third_party/wamr/build-scripts/runtime_lib.cmake
           echo "JNI mode: LINKED (CSCODE_HAS_BLOOD_CORE=1, CSCODE_HAS_WAMR=1)"
-          gradle --no-daemon --stacktrace :app:compileDebugKotlin :app:assembleDebug
-          DEPS=$(gradle --no-daemon -q :app:dependencies --configuration debugRuntimeClasspath)
+          gradle --no-daemon --stacktrace \
+            -PversionCode="${VC}" \
+            -PversionName="${VN}" \
+            :app:assembleRelease
+          DEPS=$(gradle --no-daemon -q :app:dependencies --configuration releaseRuntimeClasspath)
           if echo "$DEPS" | grep -iE "play-services|firebase|admob|crashlytics|com\.google\.android\.gms"; then
-            echo "ERROR: Forbidden transitive dependency detected!"
+            echo "ERROR: Forbidden transitive dependency detected in releaseRuntimeClasspath!"
             exit 1
           fi
-          echo "OK: zero forbidden transitive dependencies in debugRuntimeClasspath"
+          echo "OK: zero forbidden transitive dependencies in releaseRuntimeClasspath"
 
-      - name: Inspect debug APK size, .so sizes & verify 16 KiB ELF alignment
+      - name: Verify signature, badging, 16 KiB ELF alignment & APK size gate
+        id: verify
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
+          EXPECTED_VC: ${{ steps.meta.outputs.version_code }}
         run: |
           set -euo pipefail
-          APK="android-app/app/build/outputs/apk/debug/app-debug.apk"
-          test -f "$APK"
+          APK="android-app/app/build/outputs/apk/release/app-release.apk"
+          if [[ ! -f "$APK" ]]; then
+            echo "::error::Signed release APK missing at ${APK} (refusing unsigned APK)"
+            exit 1
+          fi
+
+          BT="${ANDROID_SDK_ROOT}/build-tools/36.0.0"
+          echo "--- apksigner verify --print-certs ---"
+          CERT_OUT=$("${BT}/apksigner" verify --print-certs "$APK")
+          echo "$CERT_OUT"
+          CERT_SHA256=$(echo "$CERT_OUT" | grep -m1 "certificate SHA-256 digest:" | awk '{print $NF}')
+          echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
+
+          echo "--- aapt2 dump badging ---"
+          BADGING=$("${BT}/aapt2" dump badging "$APK")
+          echo "$BADGING" | grep -E "^package:|application-debuggable" || true
+          echo "$BADGING" | grep -q "name='dev.cscode'" || { echo "::error::Package ID is not dev.cscode!"; exit 1; }
+          echo "$BADGING" | grep -q "versionCode='${EXPECTED_VC}'" || { echo "::error::versionCode mismatch!"; exit 1; }
+          if echo "$BADGING" | grep -q "application-debuggable"; then
+            echo "::error::Release APK must NOT be debuggable!"
+            exit 1
+          fi
+          echo "OK: dev.cscode, versionCode=${EXPECTED_VC}, non-debuggable"
+
+          echo "--- APK size & SHA-256 ---"
           SIZE_BYTES=$(stat -c%s "$APK")
-          echo "Debug APK (early tracking only, unshrunk): ${SIZE_BYTES} bytes ($((SIZE_BYTES / 1024 / 1024)) MiB)"
+          SIZE_MIB=$(python3 -c "print(f'{${SIZE_BYTES}/1048576:.2f}')")
+          APK_SHA256=$(sha256sum "$APK" | awk '{print $1}')
+          echo "Release APK size: ${SIZE_BYTES} bytes (${SIZE_MIB} MiB)"
+          echo "Release APK SHA-256: ${APK_SHA256}"
+          echo "apk_size_bytes=${SIZE_BYTES}" >> "$GITHUB_OUTPUT"
+          echo "apk_size_mib=${SIZE_MIB}" >> "$GITHUB_OUTPUT"
+          echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
+
+          WARN_BYTES=$(( 22 * 1024 * 1024 ))
+          MAX_BYTES=$(( 28 * 1024 * 1024 ))
+          if (( SIZE_BYTES > MAX_BYTES )); then
+            echo "::error::Release APK ${SIZE_MIB} MiB exceeds hard cap of 28 MiB!"
+            exit 1
+          elif (( SIZE_BYTES > WARN_BYTES )); then
+            echo "::warning::Release APK ${SIZE_MIB} MiB exceeds warning threshold of 22 MiB"
+          fi
+
+          echo "--- 16 KiB ELF alignment on every .so ---"
           python3 - "$APK" <<'PY'
           import os, subprocess, sys, tempfile, zipfile
           apk = sys.argv[1]
@@ -306,3 +401,64 @@ jobs:
                   if min_align < 0x4000:
                       sys.exit(1)
           PY
+
+      - name: Upload signed release APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: cscode-release-apk
+          path: android-app/app/build/outputs/apk/release/app-release.apk
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Remove decoded keystore from runner
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/cscode-release.p12"
+
+  publish-prerelease:
+    name: Publish GitHub Pre-release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [blood-core-check, android-release]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: cscode-release-apk
+          path: dist
+
+      - name: Publish pre-release via gh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VC: ${{ needs.android-release.outputs.version_code }}
+          VN: ${{ needs.android-release.outputs.version_name }}
+          SIZE_MIB: ${{ needs.android-release.outputs.apk_size_mib }}
+          APK_SHA256: ${{ needs.android-release.outputs.apk_sha256 }}
+          CERT_SHA256: ${{ needs.android-release.outputs.cert_sha256 }}
+        run: |
+          set -euo pipefail
+          test -f dist/app-release.apk
+          ACTUAL_SHA=$(sha256sum dist/app-release.apk | awk '{print $1}')
+          test "$ACTUAL_SHA" = "$APK_SHA256"
+          cat > release_notes.md <<EOF
+          ## Crimson Studio Code (\`CS Code\`) ${TAG} — Pre-release
+
+          Signed, R8-minified, resource-shrunk, non-debuggable **arm64-v8a** Android APK (\`dev.cscode\`, \`16 KiB\` page-aligned).
+
+          - **Version:** \`${VN}\` (\`versionCode ${VC}\`)
+          - **APK Size:** \`${SIZE_MIB} MiB\`
+          - **APK SHA-256:** \`${APK_SHA256}\`
+          - **Signing Cert SHA-256:** \`${CERT_SHA256}\`
+          - **Native Stack:** Blood \`0.0.25\` (\`libcscode_core.so\`) + sandboxed \`WAMR-2.4.6\` classic interpreter (\`libcscode_jni.so\`) + bundled demo \`json-tools-ext.csext\`
+          - **Privacy:** 100% FOSS & local-only (zero Google Play Services, Firebase, AdMob, or analytics).
+
+          ### Pending On-Device Smoke Tests
+          - Real-device install, soft-keyboard IME + accessory bar, Exynos/Snapdragon 60/120 Hz glass scrolling, SAF folder ops, nested HTML WebView preview, and live \`json-tools-ext.csext\` execution.
+          - Explicit WAMR \`max_memory_pages\` OOM-exhaustion test fixture in CI.
+          EOF
+          gh release create "$TAG" dist/app-release.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --prerelease \
+            --title "Crimson Studio Code ${TAG} (Pre-release)" \
+            --notes-file release_notes.md

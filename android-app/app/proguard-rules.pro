@@ -15,6 +15,7 @@
     public <init>(android.content.Context, android.util.AttributeSet);
 }
 -keep class io.github.rosemoe.sora.event.** { *; }
+-keep class io.github.rosemoe.sora.langs.textmate.registry.model.** { *; }
 -dontwarn io.github.rosemoe.sora.**
 -keepclassmembers class org.eclipse.tm4e.** { *; }
 -keep class org.jcodings.specific.** { public static final *; }
@@ -24,7 +25,8 @@
 # Gson & SnakeYAML Engine reflection metadata (language-textmate grammars)
 -keep class com.google.gson.reflect.TypeToken { *; }
 -keep class * extends com.google.gson.reflect.TypeToken
+-keep class org.snakeyaml.engine.v2.** { *; }
 -dontwarn org.snakeyaml.**
 
-# Haze backdrop blur (keep only runtime Shader/Effect references if needed)
+# Haze backdrop blur
 -dontwarn dev.chrisbanes.haze.**
