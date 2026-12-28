@@ -521,6 +521,7 @@ class MainActivity : ComponentActivity() {
                                         onSetDefaultEol = viewModel::setDefaultLineEnding,
                                         onSetFormatOnSave = viewModel::setFormatOnSave,
                                         onSetBracketHighlight = viewModel::setBracketHighlight,
+                                        onSetAutoComplete = viewModel::setAutoCompleteEnabled,
                                         onSetAccessoryBar = viewModel::setShowAccessoryBar,
                                         onSetShowHidden = viewModel::toggleShowHidden,
                                         onSetRespectGitignore = viewModel::setRespectGitignore,

@@ -31,3 +31,5 @@ Crimson Studio Code is 100% free and open-source software (zero Google Play Serv
   - Source: https://github.com/JetBrains/JetBrainsMono
 - **CS Code TextMate Grammars (17 files)** — **MIT License**
   - Original minimal `.tmLanguage.json` grammars authored for Crimson Studio Code under `android-app/app/src/main/assets/textmate/` covering HTML, CSS, JavaScript, JSON, Markdown, Blood, `.mcfunction`, INI/CFG, TOML, XML, YAML, GDScript, Python, C/C++, Rust, GLSL, and Shell.
+- **CS Code Offline Completion & Snippet Dictionaries (4 files)** — **MIT License**
+  - Original offline JSON dictionaries authored for Crimson Studio Code under `android-app/app/src/main/assets/completions/` (`html.json`, `css.json`, `javascript.json`, `keywords.json`).

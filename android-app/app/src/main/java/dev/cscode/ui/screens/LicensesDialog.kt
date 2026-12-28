@@ -43,6 +43,7 @@ private val FOSS_LICENSES = listOf(
     LicenseEntry("AndroidX / Jetpack Compose / Kotlin", "Apache-2.0", "compose-bom 2026.01.00, core-ktx 1.17.0, datastore 1.1.7"),
     LicenseEntry("JetBrains Mono v2.304", "OFL-1.1", "Bundled Regular/Bold TTFs — github.com/JetBrains/JetBrainsMono"),
     LicenseEntry("CS Code TextMate Grammars (17)", "MIT", "Original minimal grammars (HTML/CSS/JS/JSON/MD/Blood/MCFN/INI/TOML/XML/YAML/GD/Py/C/RS/GLSL/SH)"),
+    LicenseEntry("CS Code Completions & Snippets (4)", "MIT", "Original offline HTML/CSS/JS snippets + 15 keyword lists under assets/completions/"),
 )
 
 @Composable

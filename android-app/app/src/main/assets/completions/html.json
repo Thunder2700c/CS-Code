@@ -1,0 +1,46 @@
+{
+  "snippets": [
+    {
+      "label": "!",
+      "desc": "HTML5 boilerplate",
+      "body": "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\" />\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n  <title>${1:Document}</title>\n</head>\n<body>\n  $0\n</body>\n</html>"
+    },
+    {
+      "label": "html5",
+      "desc": "HTML5 boilerplate",
+      "body": "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\" />\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n  <title>${1:Document}</title>\n</head>\n<body>\n  $0\n</body>\n</html>"
+    },
+    {
+      "label": "linkcss",
+      "desc": "Link stylesheet",
+      "body": "<link rel=\"stylesheet\" href=\"${1:./style.css}\" />"
+    },
+    {
+      "label": "scriptsrc",
+      "desc": "External script tag",
+      "body": "<script src=\"${1:./app.js}\" defer></script>"
+    }
+  ],
+  "tags": [
+    "html", "head", "body", "title", "header", "footer", "main", "nav", "section",
+    "article", "aside", "div", "span", "p", "h1", "h2", "h3", "h4", "h5", "h6",
+    "a", "button", "form", "label", "textarea", "select", "option",
+    "ul", "ol", "li", "table", "thead", "tbody", "tr", "th", "td",
+    "code", "pre", "blockquote", "strong", "em", "small", "canvas", "svg",
+    "style", "script", "video", "audio", "iframe", "details", "summary", "dialog"
+  ],
+  "voidTags": [
+    { "label": "img", "body": "<img src=\"${1:}\" alt=\"${2:}\" />" },
+    { "label": "input", "body": "<input type=\"${1:text}\" placeholder=\"${2:}\" />" },
+    { "label": "link", "body": "<link rel=\"${1:stylesheet}\" href=\"${2:}\" />" },
+    { "label": "meta", "body": "<meta name=\"${1:}\" content=\"${2:}\" />" },
+    { "label": "br", "body": "<br />" },
+    { "label": "hr", "body": "<hr />" }
+  ],
+  "attributes": [
+    "class", "id", "href", "src", "alt", "type", "placeholder", "style",
+    "defer", "async", "rel", "value", "name", "charset", "content", "lang",
+    "target", "title", "width", "height", "disabled", "checked", "required",
+    "readonly", "autocomplete", "role", "tabindex", "aria-label", "data-"
+  ]
+}

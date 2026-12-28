@@ -188,6 +188,7 @@ class WorkbenchViewModel(
     fun setDefaultLineEnding(eol: LineEnding) = viewModelScope.launch { prefs.setDefaultLineEnding(eol) }
     fun setFormatOnSave(v: Boolean) = viewModelScope.launch { prefs.setFormatOnSave(v) }
     fun setBracketHighlight(v: Boolean) = viewModelScope.launch { prefs.setBracketHighlight(v) }
+    fun setAutoCompleteEnabled(v: Boolean) = viewModelScope.launch { prefs.setAutoCompleteEnabled(v) }
     fun setShowAccessoryBar(v: Boolean) = viewModelScope.launch { prefs.setShowAccessoryBar(v) }
     fun setRespectGitignore(v: Boolean) = viewModelScope.launch { prefs.setRespectGitignore(v) }
     fun setConfirmDelete(v: Boolean) = viewModelScope.launch { prefs.setConfirmDelete(v) }

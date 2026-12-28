@@ -111,6 +111,7 @@ object TextMateManager {
         palette: CSCodePalette,
         tabSize: Int,
         insertSpaces: Boolean,
+        autoCompleteEnabled: Boolean = true,
     ): TextMateLanguage? {
         val assetFile = grammarFileByLang[languageLabel] ?: return null
         return try {
@@ -129,11 +130,21 @@ object TextMateManager {
             }
             // Ensure theme color map is synced after grammar registration
             grammarRegistry.setTheme(buildThemeModel(palette))
+            val grammar = grammarRegistry.findGrammar(scopeName)
+                ?: error("Grammar '$scopeName' missing after load")
+            val langCfg = grammarRegistry.findLanguageConfiguration(scopeName)
             lastError = null
-            TextMateLanguage.create(scopeName, grammarRegistry, themeRegistry, false).apply {
+            CSCodeTextMateLanguage(
+                appContext = context.applicationContext,
+                languageLabel = languageLabel,
+                grammar = grammar,
+                languageConfiguration = langCfg,
+                grammarRegistry = grammarRegistry,
+                themeRegistry = themeRegistry,
+            ).apply {
                 setTabSize(tabSize)
                 useTab(!insertSpaces)
-                isAutoCompleteEnabled = false
+                isAutoCompleteEnabled = autoCompleteEnabled
             }
         } catch (t: Throwable) {
             lastError = "Grammar load failed ($assetFile): ${t.message ?: t::class.simpleName}"

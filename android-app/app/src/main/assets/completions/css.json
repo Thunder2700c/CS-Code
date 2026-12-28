@@ -1,0 +1,48 @@
+{
+  "snippets": [
+    {
+      "label": "@media",
+      "desc": "Responsive media query",
+      "body": "@media (max-width: ${1:768px}) {\n  $0\n}"
+    },
+    {
+      "label": ":root",
+      "desc": "CSS custom properties block",
+      "body": ":root {\n  --${1:accent}: ${2:#e11d48};\n  $0\n}"
+    },
+    {
+      "label": "@keyframes",
+      "desc": "Animation keyframes",
+      "body": "@keyframes ${1:fadeIn} {\n  from { opacity: 0; }\n  to { opacity: 1; }\n}"
+    },
+    {
+      "label": "flexcenter",
+      "desc": "Centered flex container",
+      "body": "display: flex;\njustify-content: center;\nalign-items: center;"
+    }
+  ],
+  "properties": [
+    "display", "flex", "flex-direction", "flex-wrap", "justify-content", "align-items",
+    "align-content", "gap", "row-gap", "column-gap", "grid-template-columns",
+    "grid-template-rows", "place-items", "margin", "margin-top", "margin-right",
+    "margin-bottom", "margin-left", "padding", "padding-top", "padding-right",
+    "padding-bottom", "padding-left", "width", "height", "min-width", "max-width",
+    "min-height", "max-height", "box-sizing", "background", "background-color",
+    "background-image", "background-size", "color", "opacity", "border",
+    "border-top", "border-bottom", "border-color", "border-radius", "outline",
+    "box-shadow", "font-family", "font-size", "font-weight", "line-height",
+    "letter-spacing", "text-align", "text-decoration", "white-space", "overflow",
+    "overflow-x", "overflow-y", "position", "top", "right", "bottom", "left",
+    "z-index", "cursor", "pointer-events", "transform", "transition", "animation",
+    "backdrop-filter", "filter", "visibility", "user-select", "word-break"
+  ],
+  "values": [
+    "flex", "inline-flex", "grid", "block", "inline", "inline-block", "none",
+    "center", "space-between", "space-around", "space-evenly", "flex-start",
+    "flex-end", "stretch", "column", "row", "wrap", "nowrap", "absolute",
+    "relative", "fixed", "sticky", "static", "solid", "dashed", "dotted",
+    "transparent", "inherit", "initial", "auto", "hidden", "scroll",
+    "border-box", "pointer", "cover", "contain", "uppercase", "lowercase",
+    "bold", "normal", "italic", "important"
+  ]
+}

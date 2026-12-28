@@ -445,6 +445,7 @@ fun WorkbenchScreen(
                         wordWrap = prefs.wordWrap,
                         showLineNumbers = prefs.showLineNumbers,
                         bracketHighlight = prefs.bracketHighlight,
+                        autoCompleteEnabled = prefs.autoCompleteEnabled,
                         diagnostic = jsonDiag,
                         pendingJump = pendingJump,
                         onJumpConsumed = onJumpConsumed,

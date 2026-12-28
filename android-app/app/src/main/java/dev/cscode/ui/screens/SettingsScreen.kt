@@ -69,6 +69,7 @@ fun SettingsScreen(
     onSetDefaultEol: (LineEnding) -> Unit,
     onSetFormatOnSave: (Boolean) -> Unit,
     onSetBracketHighlight: (Boolean) -> Unit,
+    onSetAutoComplete: (Boolean) -> Unit,
     onSetAccessoryBar: (Boolean) -> Unit,
     onSetShowHidden: () -> Unit,
     onSetRespectGitignore: (Boolean) -> Unit,
@@ -241,6 +242,7 @@ fun SettingsScreen(
         item(key = "sw_autosave", contentType = "switch") { SwitchRow("Auto-Save", "Save after 1.2s idle", prefs.autoSave, onSetAutoSave) }
         item(key = "sw_fmt", contentType = "switch") { SwitchRow("Format on Save", "Uses enabled .csext formatter or built-in JSON formatter", prefs.formatOnSave, onSetFormatOnSave) }
         item(key = "sw_brk", contentType = "switch") { SwitchRow("Bracket Pair Highlight", "Highlight matched delimiters", prefs.bracketHighlight, onSetBracketHighlight) }
+        item(key = "sw_ac", contentType = "switch") { SwitchRow("Code Completion / Hints", "Offline snippets, tags, APIs & file identifiers", prefs.autoCompleteEnabled, onSetAutoComplete) }
         item(key = "sw_acc", contentType = "switch") { SwitchRow("Accessory Bar", "Floating glass keys above keyboard", prefs.showAccessoryBar, onSetAccessoryBar) }
 
         item(key = "hdr_3", contentType = "heading") { SectionTitle("3. Workspace & Files") }

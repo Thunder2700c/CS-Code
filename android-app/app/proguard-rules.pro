@@ -15,7 +15,11 @@
     public <init>(android.content.Context, android.util.AttributeSet);
 }
 -keep class io.github.rosemoe.sora.event.** { *; }
+-keep class io.github.rosemoe.sora.lang.completion.** { *; }
 -keep class io.github.rosemoe.sora.langs.textmate.** { *; }
+-keep class dev.cscode.ui.editor.CSCodeTextMateLanguage { *; }
+-keep class dev.cscode.ui.editor.CompletionRegistry { *; }
+-keep class dev.cscode.ui.editor.CompletionSpec { *; }
 -dontwarn io.github.rosemoe.sora.**
 -dontwarn io.github.rosemoe.oniguruma.OnigNative
 

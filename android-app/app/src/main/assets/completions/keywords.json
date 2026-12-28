@@ -1,0 +1,64 @@
+{
+  "JSON": ["true", "false", "null"],
+  "MD": ["```", "---", "https://", "TODO", "NOTE", "WARNING"],
+  "PY": [
+    "def", "class", "return", "if", "elif", "else", "for", "while", "break",
+    "continue", "import", "from", "as", "try", "except", "finally", "raise",
+    "with", "lambda", "pass", "yield", "async", "await", "True", "False", "None",
+    "and", "or", "not", "in", "is", "print", "len", "range", "dict", "list", "str", "int", "float"
+  ],
+  "C": [
+    "int", "char", "float", "double", "void", "long", "short", "unsigned", "signed",
+    "const", "static", "extern", "struct", "union", "enum", "typedef", "sizeof",
+    "if", "else", "switch", "case", "default", "for", "while", "do", "break",
+    "continue", "return", "NULL", "true", "false", "include", "define", "printf", "malloc", "free"
+  ],
+  "CPP": [
+    "auto", "class", "struct", "enum", "namespace", "using", "template", "typename",
+    "public", "private", "protected", "virtual", "override", "const", "constexpr",
+    "static", "return", "if", "else", "switch", "case", "for", "while", "try",
+    "catch", "throw", "new", "delete", "nullptr", "true", "false", "std::string",
+    "std::vector", "std::cout", "std::endl", "std::move", "std::unique_ptr"
+  ],
+  "RS": [
+    "fn", "let", "mut", "const", "static", "struct", "enum", "trait", "impl",
+    "pub", "mod", "use", "match", "if", "else", "loop", "while", "for", "in",
+    "break", "continue", "return", "where", "async", "await", "unsafe", "move",
+    "self", "Self", "Some", "None", "Ok", "Err", "Option", "Result", "Vec", "String", "println!"
+  ],
+  "GD": [
+    "func", "var", "const", "signal", "extends", "class_name", "export", "@export",
+    "@onready", "if", "elif", "else", "for", "while", "match", "break", "continue",
+    "return", "pass", "await", "true", "false", "null", "self", "super", "print",
+    "Node", "Node2D", "Node3D", "Control", "Vector2", "Vector3", "Color", "_ready", "_process"
+  ],
+  "BLOOD": [
+    "namespace", "pub", "priv", "fn", "let", "mut", "move", "const", "struct",
+    "enum", "type", "service", "effect", "provide", "needs", "fails", "fail",
+    "try", "catch", "defer", "match", "if", "else", "is", "for", "in", "while",
+    "loop", "break", "continue", "return", "true", "false", "Option", "Some",
+    "None", "Vec", "Set", "Map", "str", "bool", "i32", "u32", "u64", "u8", "test", "assert"
+  ],
+  "GLSL": [
+    "void", "float", "vec2", "vec3", "vec4", "mat2", "mat3", "mat4", "int", "bool",
+    "uniform", "in", "out", "inout", "attribute", "varying", "const", "precision",
+    "mediump", "highp", "lowp", "sampler2D", "if", "else", "for", "return",
+    "texture", "mix", "clamp", "smoothstep", "dot", "cross", "normalize", "length",
+    "sin", "cos", "pow", "abs", "gl_Position", "gl_FragCoord"
+  ],
+  "SH": [
+    "if", "then", "elif", "else", "fi", "for", "in", "do", "done", "while", "case",
+    "esac", "function", "return", "exit", "export", "local", "echo", "printf", "read",
+    "grep", "sed", "awk", "find", "chmod", "mkdir", "cp", "mv", "rm", "cat", "set -euo pipefail"
+  ],
+  "MCFN": [
+    "execute", "as", "at", "run", "if", "unless", "positioned", "rotated", "summon",
+    "setblock", "fill", "give", "clear", "effect", "tp", "teleport", "say", "tellraw",
+    "title", "scoreboard", "tag", "data", "function", "schedule", "playsound", "particle",
+    "gamemode", "gamerule", "kill", "entity", "block", "scores"
+  ],
+  "TOML": ["true", "false"],
+  "YAML": ["true", "false", "null", "yes", "no"],
+  "XML": ["xml", "version", "encoding", "xmlns", "android:id", "android:layout_width", "android:layout_height"],
+  "CFG": ["true", "false", "enabled", "disabled", "default"]
+}

@@ -28,6 +28,7 @@ import io.github.rosemoe.sora.lang.diagnostic.DiagnosticsContainer
 import io.github.rosemoe.sora.langs.textmate.TextMateLanguage
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.SelectionMovement
+import io.github.rosemoe.sora.widget.component.EditorAutoCompletion
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 
 /**
@@ -39,6 +40,11 @@ class EditorHandle {
 
     fun insertText(text: String) {
         val e = editor ?: return
+        // Accept highlighted completion hint when user taps the pinned Tab accessory key
+        if (text == "\t") {
+            val ac = e.getComponent(EditorAutoCompletion::class.java)
+            if (ac.isCompletionInProgress && ac.select()) return
+        }
         val cursorOffset = if (text == "{}" || text == "()" || text == "[]" || text == "<>" || text == "\"\"" || text == "''") 1 else text.length
         e.insertText(text, cursorOffset)
     }
@@ -106,6 +112,7 @@ fun CodeEditorSurface(
     wordWrap: Boolean,
     showLineNumbers: Boolean,
     bracketHighlight: Boolean,
+    autoCompleteEnabled: Boolean,
     diagnostic: JsonDiagnostic?,
     pendingJump: Pair<Int, Int>?,
     onJumpConsumed: () -> Unit,
@@ -167,10 +174,18 @@ fun CodeEditorSurface(
                 view.setWordwrap(wordWrap)
                 view.isLineNumberEnabled = showLineNumbers
                 view.isHighlightBracketPair = bracketHighlight
+                view.getComponent(EditorAutoCompletion::class.java).isEnabled = autoCompleteEnabled
 
-                val langKey = "$languageLabel|$tabSize|$insertSpaces|${palette.id}"
+                val langKey = "$languageLabel|$tabSize|$insertSpaces|$autoCompleteEnabled|${palette.id}"
                 if (lastLangKey[0] != langKey) {
-                    val tmLang = TextMateManager.createLanguage(context, languageLabel, palette, tabSize, insertSpaces)
+                    val tmLang = TextMateManager.createLanguage(
+                        context = context,
+                        languageLabel = languageLabel,
+                        palette = palette,
+                        tabSize = tabSize,
+                        insertSpaces = insertSpaces,
+                        autoCompleteEnabled = autoCompleteEnabled,
+                    )
                     if (tmLang != null) {
                         view.setEditorLanguage(tmLang)
                     } else {
@@ -183,6 +198,7 @@ fun CodeEditorSurface(
                     (view.editorLanguage as? TextMateLanguage)?.let {
                         it.setTabSize(tabSize)
                         it.useTab(!insertSpaces)
+                        it.isAutoCompleteEnabled = autoCompleteEnabled
                     }
                 }
 
@@ -250,6 +266,13 @@ private fun applyThemeScheme(editor: CodeEditor, p: CSCodePalette, onHighlightEr
     scheme.setColor(EditorColorScheme.SCROLL_BAR_TRACK, android.graphics.Color.TRANSPARENT)
     scheme.setColor(EditorColorScheme.SCROLL_BAR_THUMB, p.textMuted.copy(alpha = 0.38f).toArgb())
     scheme.setColor(EditorColorScheme.SCROLL_BAR_THUMB_PRESSED, p.accent.copy(alpha = 0.72f).toArgb())
+    // Sync completion popup window colors across all 11 dark & light themes (no white box on CS Dark!)
+    scheme.setColor(EditorColorScheme.COMPLETION_WND_BACKGROUND, p.surfaceRaised.toArgb())
+    scheme.setColor(EditorColorScheme.COMPLETION_WND_CORNER, p.border.toArgb())
+    scheme.setColor(EditorColorScheme.COMPLETION_WND_TEXT_PRIMARY, p.text.toArgb())
+    scheme.setColor(EditorColorScheme.COMPLETION_WND_TEXT_SECONDARY, p.textMuted.toArgb())
+    scheme.setColor(EditorColorScheme.COMPLETION_WND_TEXT_MATCHED, p.accent.toArgb())
+    scheme.setColor(EditorColorScheme.COMPLETION_WND_ITEM_CURRENT, p.accentSoft.toArgb())
     scheme.setColor(EditorColorScheme.PROBLEM_ERROR, p.danger.toArgb())
     scheme.setColor(EditorColorScheme.PROBLEM_WARNING, p.warning.toArgb())
     editor.colorScheme = scheme

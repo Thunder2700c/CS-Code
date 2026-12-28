@@ -38,6 +38,7 @@ data class UiPreferences(
     val defaultLineEnding: LineEnding = LineEnding.LF,
     val formatOnSave: Boolean = false,
     val bracketHighlight: Boolean = true,
+    val autoCompleteEnabled: Boolean = true,
     val showAccessoryBar: Boolean = true,
     val showHiddenFiles: Boolean = false,
     val respectGitignore: Boolean = true,
@@ -71,6 +72,7 @@ class PreferencesStore(private val context: Context) {
         val DEFAULT_EOL = stringPreferencesKey("default_line_ending")
         val FORMAT_ON_SAVE = booleanPreferencesKey("format_on_save")
         val BRACKET_HL = booleanPreferencesKey("bracket_highlight")
+        val AUTO_COMPLETE = booleanPreferencesKey("auto_complete_enabled")
         val ACCESSORY_BAR = booleanPreferencesKey("show_accessory_bar")
         val SHOW_HIDDEN = booleanPreferencesKey("show_hidden_files")
         val RESPECT_GITIGNORE = booleanPreferencesKey("respect_gitignore")
@@ -106,6 +108,7 @@ class PreferencesStore(private val context: Context) {
             defaultLineEnding = if (p[Keys.DEFAULT_EOL] == "CRLF") LineEnding.CRLF else LineEnding.LF,
             formatOnSave = p[Keys.FORMAT_ON_SAVE] ?: false,
             bracketHighlight = p[Keys.BRACKET_HL] ?: true,
+            autoCompleteEnabled = p[Keys.AUTO_COMPLETE] ?: true,
             showAccessoryBar = p[Keys.ACCESSORY_BAR] ?: true,
             showHiddenFiles = p[Keys.SHOW_HIDDEN] ?: false,
             respectGitignore = p[Keys.RESPECT_GITIGNORE] ?: true,
@@ -140,6 +143,7 @@ class PreferencesStore(private val context: Context) {
     suspend fun setDefaultLineEnding(eol: LineEnding) = edit { it[Keys.DEFAULT_EOL] = eol.name }
     suspend fun setFormatOnSave(v: Boolean) = edit { it[Keys.FORMAT_ON_SAVE] = v }
     suspend fun setBracketHighlight(v: Boolean) = edit { it[Keys.BRACKET_HL] = v }
+    suspend fun setAutoCompleteEnabled(v: Boolean) = edit { it[Keys.AUTO_COMPLETE] = v }
     suspend fun setShowAccessoryBar(v: Boolean) = edit { it[Keys.ACCESSORY_BAR] = v }
     suspend fun setShowHiddenFiles(v: Boolean) = edit { it[Keys.SHOW_HIDDEN] = v }
     suspend fun setRespectGitignore(v: Boolean) = edit { it[Keys.RESPECT_GITIGNORE] = v }
