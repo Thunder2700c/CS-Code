@@ -27,11 +27,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld curl python3
 
+      - name: Cache pinned Blood ${{ env.BLOOD_VERSION }}
+        id: blood-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood
+          key: blood-linux-x86_64-${{ env.BLOOD_VERSION }}
+
       - name: Install pinned Blood ${{ env.BLOOD_VERSION }}
+        if: steps.blood-cache.outputs.cache-hit != 'true'
         run: |
-          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          curl --retry 5 --retry-delay 3 --retry-all-errors -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
           BLOOD_VERSION="v${{ env.BLOOD_VERSION }}" sh install.sh
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Add Blood to PATH
+        run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Verify Blood & Clang versions
         run: |
@@ -63,7 +73,6 @@ jobs:
 
   android-compile-check:
     name: Android Compile-Only Check (arm64-v8a, Stub JNI Mode)
-    needs: blood-core-check
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
