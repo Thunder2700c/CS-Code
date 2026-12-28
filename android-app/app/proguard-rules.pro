@@ -2,6 +2,9 @@
 -keep class dev.cscode.core.NativeEditorCoreDriver {
     native <methods>;
 }
+-keep class dev.cscode.core.WamrRuntimeBridge {
+    native <methods>;
+}
 -keepclasseswithmembernames class * {
     native <methods>;
 }

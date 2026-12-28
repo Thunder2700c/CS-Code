@@ -1,4 +1,4 @@
-name: Build & Verify CS Code (M3 Linked Blood Core)
+name: Build & Verify CS Code (M4 WAMR + Linked Blood Core)
 
 on:
   push:
@@ -14,10 +14,12 @@ env:
   BLOOD_VERSION: "0.0.25"
   NDK_VERSION: "28.0.13004108"
   GRADLE_VERSION: "8.13"
+  WAMR_VERSION: "WAMR-2.4.6"
+  WAMR_SHA256: "6a8de3f74671a72698b4bd61a96c1ce8966db077b2adad7b720757cfd9caff62"
 
 jobs:
   blood-core-check:
-    name: Blood Core & .csext Plugin Checks (Linux)
+    name: Blood Core, .csext & WAMR Sandbox Smoke Test (Linux)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -25,7 +27,7 @@ jobs:
       - name: Install host toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld curl python3
+          sudo apt-get install -y clang lld cmake ninja-build curl python3
 
       - name: Cache pinned Blood ${{ env.BLOOD_VERSION }}
         id: blood-cache
@@ -42,6 +44,25 @@ jobs:
 
       - name: Add Blood to PATH
         run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Cache pinned ${{ env.WAMR_VERSION }} source tarball
+        id: wamr-cache
+        uses: actions/cache@v4
+        with:
+          path: third_party/wamr
+          key: wamr-src-${{ env.WAMR_VERSION }}-${{ env.WAMR_SHA256 }}
+
+      - name: Fetch & SHA-256 verify ${{ env.WAMR_VERSION }}
+        if: steps.wamr-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p third_party/wamr
+          curl --retry 5 --retry-delay 3 --retry-all-errors -fsSL \
+            "https://github.com/wasm-micro-runtime/wasm-micro-runtime/archive/refs/tags/${WAMR_VERSION}.tar.gz" \
+            -o /tmp/wamr.tar.gz
+          echo "${WAMR_SHA256}  /tmp/wamr.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/wamr.tar.gz -C third_party/wamr --strip-components=1
+          rm -f /tmp/wamr.tar.gz
 
       - name: Verify Blood & Clang versions
         run: |
@@ -60,6 +81,52 @@ jobs:
           cd ../..
           python3 tools/pack_csext.py
 
+      - name: Build & run real WAMR-2.4.6 Linux sandbox smoke test
+        run: |
+          set -euo pipefail
+          cat > /tmp/wamr_smoke_CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.22)
+          project(wamr_smoke C)
+          set(CMAKE_C_STANDARD 11)
+          set(WAMR_ROOT_DIR "${REPO_ROOT}/third_party/wamr")
+          set(WAMR_BUILD_PLATFORM "linux")
+          set(WAMR_BUILD_TARGET "X86_64")
+          set(WAMR_BUILD_INTERP 1)
+          set(WAMR_BUILD_FAST_INTERP 0)
+          set(WAMR_BUILD_AOT 0)
+          set(WAMR_BUILD_JIT 0)
+          set(WAMR_BUILD_LIBC_BUILTIN 0)
+          set(WAMR_BUILD_LIBC_WASI 0)
+          set(WAMR_BUILD_SIMD 0)
+          set(WAMR_BUILD_MULTI_MODULE 0)
+          set(WAMR_BUILD_SHARED_MEMORY 0)
+          set(WAMR_BUILD_LIB_PTHREAD 0)
+          set(WAMR_BUILD_LIB_WASI_THREADS 0)
+          set(WAMR_BUILD_BULK_MEMORY 1)
+          set(WAMR_BUILD_REF_TYPES 0)
+          set(WAMR_BUILD_INSTRUCTION_METERING 1)
+          set(WAMR_DISABLE_HW_BOUND_CHECK 1)
+          include("${WAMR_ROOT_DIR}/build-scripts/runtime_lib.cmake")
+          add_library(vmlib STATIC ${WAMR_RUNTIME_LIB_SOURCE})
+          target_include_directories(vmlib PUBLIC "${WAMR_ROOT_DIR}/core/iwasm/include")
+          target_compile_options(vmlib PRIVATE -O2 -Wno-unused-parameter)
+          add_executable(wamr_smoke_test
+            "${REPO_ROOT}/tools/wamr_smoke_test.c"
+            "${REPO_ROOT}/android-app/app/src/main/cpp/cscode_wamr.c"
+          )
+          target_compile_definitions(wamr_smoke_test PRIVATE CSCODE_HAS_WAMR=1)
+          target_include_directories(wamr_smoke_test PRIVATE
+            "${REPO_ROOT}/android-app/app/src/main/cpp"
+            "${WAMR_ROOT_DIR}/core/iwasm/include"
+          )
+          target_link_libraries(wamr_smoke_test vmlib pthread m dl)
+          EOF
+          mkdir -p /tmp/wamr_smoke_build
+          cp /tmp/wamr_smoke_CMakeLists.txt /tmp/wamr_smoke_build/CMakeLists.txt
+          cmake -S /tmp/wamr_smoke_build -B /tmp/wamr_smoke_build/out -G Ninja -DREPO_ROOT="$PWD" -DCMAKE_C_COMPILER=clang
+          cmake --build /tmp/wamr_smoke_build/out
+          /tmp/wamr_smoke_build/out/wamr_smoke_test examples/json-tools-ext/build/main.wasm
+
       - name: Run cscode-core tests, check, lint & host cdylib build
         working-directory: cscode-core
         run: |
@@ -72,7 +139,7 @@ jobs:
           ls -lh build/libcscode_core.so include/cscode_core.h
 
   android-compile-check:
-    name: Android Compile-Only Check (arm64-v8a, Linked Blood Core)
+    name: Android Compile-Only Check (arm64-v8a, Linked Blood + WAMR)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -80,7 +147,7 @@ jobs:
       - name: Install host Clang/LLD for Blood cross-compile
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld curl
+          sudo apt-get install -y clang lld curl python3
 
       - name: Cache pinned Blood ${{ env.BLOOD_VERSION }}
         id: blood-cache-android
@@ -98,6 +165,25 @@ jobs:
       - name: Add Blood to PATH
         run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
+      - name: Cache pinned ${{ env.WAMR_VERSION }} source tarball
+        id: wamr-cache-android
+        uses: actions/cache@v4
+        with:
+          path: third_party/wamr
+          key: wamr-src-${{ env.WAMR_VERSION }}-${{ env.WAMR_SHA256 }}
+
+      - name: Fetch & SHA-256 verify ${{ env.WAMR_VERSION }}
+        if: steps.wamr-cache-android.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p third_party/wamr
+          curl --retry 5 --retry-delay 3 --retry-all-errors -fsSL \
+            "https://github.com/wasm-micro-runtime/wasm-micro-runtime/archive/refs/tags/${WAMR_VERSION}.tar.gz" \
+            -o /tmp/wamr.tar.gz
+          echo "${WAMR_SHA256}  /tmp/wamr.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/wamr.tar.gz -C third_party/wamr --strip-components=1
+          rm -f /tmp/wamr.tar.gz
+
       - name: Set up JDK 17 (Temurin)
         uses: actions/setup-java@v4
         with:
@@ -113,6 +199,18 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Build bundled demo json-tools-ext.csext into app assets
+        run: |
+          set -euo pipefail
+          cd examples/json-tools-ext
+          mkdir -p build
+          BLOOD_CPU=-mno-simd128 blood build json_tools_ext --target wasm32-unknown-unknown --emit cdylib -o build/main.wasm
+          cd ../..
+          python3 tools/pack_csext.py
+          mkdir -p android-app/app/src/main/assets/examples
+          cp examples/json-tools-ext/build/json-tools-ext.csext android-app/app/src/main/assets/examples/json-tools-ext.csext
+          ls -lh android-app/app/src/main/assets/examples/json-tools-ext.csext
 
       - name: Cross-compile Blood cscode-core for android-arm64
         env:
@@ -145,14 +243,15 @@ jobs:
           fi
           echo "OK: zero proprietary/Play Services dependencies in build files"
 
-      - name: Compile Kotlin & assembleDebug (Linked Blood JNI, verification only)
+      - name: Compile Kotlin & assembleDebug (Linked Blood + WAMR-2.4.6, verification only)
         working-directory: android-app
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
         run: |
           set -euo pipefail
           test -f app/src/main/jniLibs/arm64-v8a/libcscode_core.so
-          echo "JNI mode: LINKED (CSCODE_HAS_BLOOD_CORE=1) -> libcscode_core.so"
+          test -f ../third_party/wamr/build-scripts/runtime_lib.cmake
+          echo "JNI mode: LINKED (CSCODE_HAS_BLOOD_CORE=1, CSCODE_HAS_WAMR=1)"
           gradle --no-daemon --stacktrace :app:compileDebugKotlin :app:assembleDebug
           DEPS=$(gradle --no-daemon -q :app:dependencies --configuration debugRuntimeClasspath)
           if echo "$DEPS" | grep -iE "play-services|firebase|admob|crashlytics|com\.google\.android\.gms"; then
@@ -161,7 +260,7 @@ jobs:
           fi
           echo "OK: zero forbidden transitive dependencies in debugRuntimeClasspath"
 
-      - name: Inspect debug APK size & verify 16 KiB ELF alignment on every .so
+      - name: Inspect debug APK size, .so sizes & verify 16 KiB ELF alignment
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
         run: |
@@ -178,13 +277,14 @@ jobs:
               "toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf",
           )
           with zipfile.ZipFile(apk) as zf, tempfile.TemporaryDirectory() as td:
-              sos = [n for n in zf.namelist() if n.endswith(".so")]
+              sos = sorted(n for n in zf.namelist() if n.endswith(".so"))
               print(f"Found {len(sos)} native .so files:")
               has_core = any(n.endswith("libcscode_core.so") for n in sos)
               if not has_core:
                   print("FAIL: libcscode_core.so missing from APK!")
                   sys.exit(1)
               for name in sos:
+                  info = zf.getinfo(name)
                   out = os.path.join(td, os.path.basename(name))
                   with open(out, "wb") as f:
                       f.write(zf.read(name))
@@ -202,7 +302,7 @@ jobs:
                                   aligns.append(int(nxt_parts[-1], 16))
                   min_align = min(aligns) if aligns else 0
                   status = "OK" if min_align >= 0x4000 else "FAIL"
-                  print(f"  [{status}] {name}: min LOAD Align = {hex(min_align)}")
+                  print(f"  [{status}] {name}: raw={info.file_size} B, min LOAD Align = {hex(min_align)}")
                   if min_align < 0x4000:
                       sys.exit(1)
           PY

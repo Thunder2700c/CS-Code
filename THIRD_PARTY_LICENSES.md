@@ -19,9 +19,11 @@ Crimson Studio Code is 100% free and open-source software (zero Google Play Serv
 - **AndroidX & Jetpack Compose (`compose-bom:2026.01.00`, `core-ktx:1.17.0`, `activity-compose:1.12.2`, `lifecycle-*:2.9.4`, `datastore-preferences:1.1.7`, `documentfile:1.1.0`)** — **Apache License 2.0**
 - **Kotlin Standard Library & Coroutines (`kotlin:2.2.21`, `kotlinx-coroutines-android:1.10.2`)** — **Apache License 2.0**
 
-## Planned Sandboxed Extension Runtime (Milestone 4)
+## Sandboxed Extension Runtime (Milestone 4)
 - **WebAssembly Micro Runtime / WAMR (`WAMR-2.4.6`)** (`wasm-micro-runtime/wasm-micro-runtime`) — **Apache License 2.0 WITH LLVM-exception**
-  - Source: https://github.com/wasm-micro-runtime/wasm-micro-runtime
+  - Source: https://github.com/wasm-micro-runtime/wasm-micro-runtime/releases/tag/WAMR-2.4.6 (published `2026-11-17T06:20:53Z`)
+  - Pinned tarball SHA-256: `6a8de3f74671a72698b4bd61a96c1ce8966db077b2adad7b720757cfd9caff62`
+  - Built in Cloud CI only (not vendored in git) as a minimal classic interpreter (`WAMR_BUILD_INTERP=1`, `WAMR_BUILD_FAST_INTERP=0`, `WAMR_BUILD_AOT=0`, `WAMR_BUILD_JIT=0`, `WAMR_BUILD_LIBC_BUILTIN=0`, `WAMR_BUILD_LIBC_WASI=0`, `WAMR_BUILD_INSTRUCTION_METERING=1`).
 
 ## Typography & Bundled Grammars
 - **JetBrains Mono (`v2.304`)** — **SIL Open Font License 1.1 (OFL-1.1)**

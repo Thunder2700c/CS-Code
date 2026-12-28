@@ -62,6 +62,14 @@ fun PreviewPane(
     var reloadNonce by remember { mutableIntStateOf(0) }
     val shape = RoundedCornerShape(18.dp)
     val isMarkdown = activeTab?.languageLabel == "MD"
+    val activeRelPath = remember(workspaceRootUri, activeTab?.uriString, activeTab?.title) {
+        val tab = activeTab ?: return@remember ""
+        if (!workspaceRootUri.isNullOrBlank()) {
+            repo.relativePathInWorkspace(workspaceRootUri, tab.uriString) ?: tab.title
+        } else {
+            tab.title
+        }
+    }
 
     Column(
         modifier = modifier
@@ -81,7 +89,7 @@ fun PreviewPane(
             Text(
                 text = when {
                     isMarkdown -> "Markdown Preview (offline)"
-                    activeTab?.languageLabel == "HTML" -> "https://$PREVIEW_HOST/${activeTab.title}"
+                    activeTab?.languageLabel == "HTML" -> "https://$PREVIEW_HOST/$activeRelPath"
                     else -> "Offline Sandbox Preview"
                 },
                 color = palette.textMuted,
@@ -101,7 +109,7 @@ fun PreviewPane(
             )
         }
 
-        val payloadKey = "${activeTab?.uriString}_${reloadNonce}_${activeTab?.content?.hashCode()}_${palette.id}"
+        val payloadKey = "${activeTab?.uriString}_${activeRelPath}_${reloadNonce}_${activeTab?.content?.hashCode()}_${palette.id}"
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
@@ -149,8 +157,16 @@ fun PreviewPane(
                                     ByteArrayInputStream(ByteArray(0)),
                                 )
                             }
-                            val rel = url.path?.trimStart('/').orEmpty()
-                            if (activeTab != null && (rel.isEmpty() || rel == activeTab.title)) {
+                            val rel = normalizeRelativePath(url.path?.trimStart('/').orEmpty())
+                                ?: return WebResourceResponse(
+                                    "text/plain",
+                                    "UTF-8",
+                                    403,
+                                    "Path Blocked",
+                                    emptyMap(),
+                                    ByteArrayInputStream(ByteArray(0)),
+                                )
+                            if (activeTab != null && (rel.isEmpty() || rel == activeRelPath)) {
                                 if (activeTab.languageLabel == "HTML") {
                                     return WebResourceResponse(
                                         "text/html",
@@ -200,7 +216,7 @@ fun PreviewPane(
                             )
                         }
                         activeTab.languageLabel == "HTML" -> {
-                            webView.loadUrl("${PREVIEW_BASE_URL}${activeTab.title}")
+                            webView.loadUrl("${PREVIEW_BASE_URL}$activeRelPath")
                         }
                         else -> {
                             webView.loadDataWithBaseURL(
@@ -230,6 +246,26 @@ private fun notFoundResponse() = WebResourceResponse(
     emptyMap(),
     ByteArrayInputStream(ByteArray(0)),
 )
+
+/**
+ * Normalizes a URL path strictly inside the workspace root (resolves harmless `.` / `sub/../a`,
+ * rejects escaping `..` above root, backslashes, or NUL bytes).
+ */
+private fun normalizeRelativePath(raw: String): String? {
+    if (raw.contains('\u0000') || raw.contains('\\')) return null
+    val stack = mutableListOf<String>()
+    for (seg in raw.split('/')) {
+        when (seg) {
+            "", "." -> continue
+            ".." -> {
+                if (stack.isEmpty()) return null
+                stack.removeAt(stack.lastIndex)
+            }
+            else -> stack.add(seg)
+        }
+    }
+    return stack.joinToString("/")
+}
 
 private fun guessMime(path: String): String = when (path.substringAfterLast('.', "").lowercase()) {
     "html", "htm" -> "text/html"

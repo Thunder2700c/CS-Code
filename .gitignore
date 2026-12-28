@@ -28,6 +28,8 @@ captures/
 **/*.dylib
 **/*.wasm
 !examples/*/build/.gitkeep
+third_party/wamr/
+android-app/app/src/main/assets/examples/*.csext
 
 # IDE / OS
 .idea/

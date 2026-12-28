@@ -236,7 +236,7 @@ fun SettingsScreen(
         item(key = "sw_wrap", contentType = "switch") { SwitchRow("Word Wrap", "Soft-wrap long lines", prefs.wordWrap, onSetWordWrap) }
         item(key = "sw_ln", contentType = "switch") { SwitchRow("Show Line Numbers", "Gutter numbering", prefs.showLineNumbers, onSetLineNumbers) }
         item(key = "sw_autosave", contentType = "switch") { SwitchRow("Auto-Save", "Save after 1.2s idle", prefs.autoSave, onSetAutoSave) }
-        item(key = "sw_fmt", contentType = "switch") { SwitchRow("Format on Save", "Prettify valid JSON via cscode-core (.csext in M4)", prefs.formatOnSave, onSetFormatOnSave) }
+        item(key = "sw_fmt", contentType = "switch") { SwitchRow("Format on Save", "Uses enabled .csext formatter or built-in JSON formatter", prefs.formatOnSave, onSetFormatOnSave) }
         item(key = "sw_brk", contentType = "switch") { SwitchRow("Bracket Pair Highlight", "Highlight matched delimiters", prefs.bracketHighlight, onSetBracketHighlight) }
         item(key = "sw_acc", contentType = "switch") { SwitchRow("Accessory Bar", "Floating glass keys above keyboard", prefs.showAccessoryBar, onSetAccessoryBar) }
 
@@ -278,17 +278,17 @@ fun SettingsScreen(
 
         item(key = "hdr_4", contentType = "heading") { SectionTitle("4. Extensions & Security") }
         item(key = "sw_wasm", contentType = "switch") {
-            SwitchRow("Enable WASM Extensions", "Execution wired in Milestone 4 (WAMR-2.4.6)", prefs.wasmExecutionEnabled, onSetWasmEnabled)
+            SwitchRow("Enable WASM Extensions", "Sandboxed WAMR-2.4.6 interpreter (no FS/net/shell)", prefs.wasmExecutionEnabled, onSetWasmEnabled)
         }
         item(key = "wasm_limits", contentType = "row") {
             Column(modifier = Modifier.fillMaxWidth().liquidGlassCard(palette, tokens).padding(12.dp)) {
                 Text("Sandbox Limit Preset", color = palette.text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                Text("Stored for Milestone 4 WAMR runtime", color = palette.textMuted, fontSize = 10.sp)
+                Text("Memory cap (64/128/256 pages) & instruction budget", color = palette.textMuted, fontSize = 10.sp)
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    ChoicePill("8M / 1M", active = prefs.wasmMemoryCapMb == 8) { onSetWasmLimits(8, 1) }
-                    ChoicePill("16M / 2M", active = prefs.wasmMemoryCapMb == 16) { onSetWasmLimits(16, 2) }
-                    ChoicePill("32M / 5M", active = prefs.wasmMemoryCapMb == 32) { onSetWasmLimits(32, 5) }
+                    ChoicePill("4M / 2M", active = prefs.wasmMemoryCapMb == 4) { onSetWasmLimits(4, 2) }
+                    ChoicePill("8M / 5M", active = prefs.wasmMemoryCapMb == 8) { onSetWasmLimits(8, 5) }
+                    ChoicePill("16M / 10M", active = prefs.wasmMemoryCapMb == 16) { onSetWasmLimits(16, 10) }
                 }
             }
         }

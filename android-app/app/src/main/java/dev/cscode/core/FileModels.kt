@@ -61,6 +61,7 @@ data class SearchMatch(
     val line: Int,
     val column: Int,
     val preview: String,
+    val uriString: String? = null,
 )
 
 @Immutable
@@ -68,6 +69,42 @@ data class SearchPage(
     val totalMatches: Int,
     val items: List<SearchMatch>,
     val error: String? = null,
+    val backend: String = "Blood core",
+)
+
+@Immutable
+data class ExtCommandSpec(
+    val id: String,
+    val title: String,
+    val handler: String,
+)
+
+@Immutable
+data class InstalledExtension(
+    val id: String,
+    val name: String,
+    val version: String,
+    val description: String,
+    val author: String,
+    val wasmEntry: String,
+    val wasmSizeBytes: Long,
+    val permissions: List<String>,
+    val fileAssociations: List<String>,
+    val commands: List<ExtCommandSpec>,
+    val enabled: Boolean,
+    val permissionsApproved: Boolean,
+    val installDirPath: String,
+    val manifestRawJson: String,
+    val lastApiVersion: Int? = null,
+    val lastError: String? = null,
+)
+
+@Immutable
+data class ExtensionCallResult(
+    val ok: Boolean,
+    val output: String = "",
+    val pluginErrorCode: Int = 0,
+    val error: String = "",
 )
 
 @Immutable

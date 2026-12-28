@@ -56,7 +56,7 @@ import kotlinx.coroutines.delay
 class MainActivity : ComponentActivity() {
     private val viewModel: WorkbenchViewModel by viewModels {
         val app = application as CSCodeApp
-        WorkbenchViewModel.Factory(app.coreDriver, app.prefsStore, app.workspaceRepo)
+        WorkbenchViewModel.Factory(app.coreDriver, app.prefsStore, app.workspaceRepo, app.extensionManager)
     }
 
     private var paletteOpenCallback: (() -> Unit)? = null
@@ -109,7 +109,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            val commands = remember(uiState.openTabs, uiState.entries, prefs.wordWrap, prefs.themeId, prefs.glassIntensity) {
+            val commands = remember(
+                uiState.openTabs,
+                uiState.entries,
+                uiState.installedExtensions,
+                prefs.wordWrap,
+                prefs.themeId,
+                prefs.glassIntensity,
+                prefs.wasmExecutionEnabled,
+            ) {
                 buildList {
                     add(CommandItem("act_save", "Save Active File", "Editor") { viewModel.saveActiveTab(durable = true) })
                     add(CommandItem("act_save_all", "Save All Modified Files", "Editor") { viewModel.saveAllTabs() })
@@ -161,10 +169,26 @@ class MainActivity : ComponentActivity() {
                         })
                     }
 
-                    // Extension command hook slot (populated dynamically in Milestone 4)
-                    add(CommandItem("ext_hook_slot", "Extensions: Run WASM Command (M4 WAMR)", "Ext") {
-                        route = CSRoute.EXTENSIONS
-                    })
+                    // Dynamic commands from enabled & approved `.csext` WASM extensions
+                    if (prefs.wasmExecutionEnabled) {
+                        uiState.installedExtensions
+                            .filter { it.enabled && it.permissionsApproved && "command:register" in it.permissions }
+                            .forEach { ext ->
+                                ext.commands.forEach { cmd ->
+                                    add(
+                                        CommandItem(
+                                            id = "ext_${ext.id}_${cmd.id}",
+                                            title = cmd.title,
+                                            category = "Ext",
+                                            subtitle = "${ext.name} v${ext.version} · WAMR",
+                                        ) {
+                                            viewModel.runExtensionCommand(ext, cmd)
+                                            route = CSRoute.EDITOR
+                                        },
+                                    )
+                                }
+                            }
+                    }
                 }
             }
 
@@ -215,7 +239,7 @@ class MainActivity : ComponentActivity() {
                             val subtitle = when (route) {
                                 CSRoute.EDITOR -> if (prefs.activeTreeUri == null) "dev.cscode · Local" else "dev.cscode · Workspace"
                                 CSRoute.EXPLORER -> "${uiState.entries.size} visible items"
-                                CSRoute.EXTENSIONS -> ".csext package validator"
+                                CSRoute.EXTENSIONS -> if (viewModel.isWamrAvailable) "WAMR-2.4.6 sandbox" else ".csext validator"
                                 CSRoute.SETTINGS -> "Crimson Liquid Glass"
                             }
                             FloatingGlassTopBar(
@@ -298,11 +322,27 @@ class MainActivity : ComponentActivity() {
                                         onDelete = viewModel::deleteSelected,
                                     )
                                     CSRoute.EXTENSIONS -> ExtensionsScreen(
-                                        inspected = uiState.inspectedExtensions,
+                                        installed = uiState.installedExtensions,
+                                        rejectedLog = uiState.inspectedExtensions,
+                                        pendingConsent = uiState.pendingConsentExt,
+                                        wasmAvailable = viewModel.isWamrAvailable,
+                                        wasmExecutionEnabled = prefs.wasmExecutionEnabled,
+                                        hasBundledDemo = viewModel.hasBundledDemoExt,
                                         memoryCapMb = prefs.wasmMemoryCapMb,
                                         fuelMillions = prefs.wasmFuelMillions,
                                         onPickCsext = {
                                             csextPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                                        },
+                                        onInstallDemo = viewModel::installBundledDemoExtension,
+                                        onToggleEnabled = viewModel::requestToggleExtension,
+                                        onApproveConsent = viewModel::approveAndEnableExtension,
+                                        onDismissConsent = viewModel::dismissConsentDialog,
+                                        onReload = viewModel::reloadExtension,
+                                        onUninstall = viewModel::uninstallExtension,
+                                        onProbeApi = viewModel::probeExtensionApi,
+                                        onRunCommand = { ext, cmd ->
+                                            viewModel.runExtensionCommand(ext, cmd)
+                                            route = CSRoute.EDITOR
                                         },
                                     )
                                     CSRoute.SETTINGS -> SettingsScreen(

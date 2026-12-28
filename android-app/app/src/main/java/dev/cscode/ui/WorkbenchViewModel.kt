@@ -12,14 +12,18 @@ import dev.cscode.core.ConflictPolicy
 import dev.cscode.core.ConsoleLevel
 import dev.cscode.core.ConsoleLogEntry
 import dev.cscode.core.EditorCoreDriver
+import dev.cscode.core.ExtCommandSpec
 import dev.cscode.core.ExtensionSummary
 import dev.cscode.core.FileClass
+import dev.cscode.core.InstalledExtension
 import dev.cscode.core.JsonDiagnostic
 import dev.cscode.core.LineEnding
 import dev.cscode.core.OpenTab
 import dev.cscode.core.SearchMatch
 import dev.cscode.core.SearchPage
+import dev.cscode.core.WamrRuntimeBridge
 import dev.cscode.core.WorkspaceEntry
+import dev.cscode.data.ExtensionManager
 import dev.cscode.data.PreferencesStore
 import dev.cscode.data.UiPreferences
 import dev.cscode.data.WorkspaceRepository
@@ -58,6 +62,8 @@ data class WorkbenchUiState(
     val searchOffset: Int = 0,
     val isSearching: Boolean = false,
     val consoleLogs: List<ConsoleLogEntry> = emptyList(),
+    val installedExtensions: List<InstalledExtension> = emptyList(),
+    val pendingConsentExt: InstalledExtension? = null,
     val inspectedExtensions: List<ExtensionSummary> = emptyList(),
     val isBusy: Boolean = false,
     val statusMessage: String? = null,
@@ -67,6 +73,7 @@ class WorkbenchViewModel(
     private val core: EditorCoreDriver,
     private val prefs: PreferencesStore,
     val repo: WorkspaceRepository,
+    val extManager: ExtensionManager,
 ) : ViewModel() {
 
     val preferences: StateFlow<UiPreferences> = prefs.preferences.stateIn(
@@ -81,6 +88,12 @@ class WorkbenchViewModel(
     val isCoreLinked: Boolean
         get() = core.isNativeLinked
 
+    val isWamrAvailable: Boolean
+        get() = WamrRuntimeBridge.isAvailable
+
+    val hasBundledDemoExt: Boolean
+        get() = extManager.hasBundledDemoAsset()
+
     private var autoSaveJob: Job? = null
     private var jsonCheckJob: Job? = null
     private var searchJob: Job? = null
@@ -89,6 +102,10 @@ class WorkbenchViewModel(
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     init {
+        viewModelScope.launch {
+            val installed = extManager.loadInstalled()
+            _uiState.update { it.copy(installedExtensions = installed) }
+        }
         viewModelScope.launch {
             prefs.preferences.collect { p ->
                 if (!sessionRestored) {
@@ -126,7 +143,13 @@ class WorkbenchViewModel(
     fun setShowAccessoryBar(v: Boolean) = viewModelScope.launch { prefs.setShowAccessoryBar(v) }
     fun setRespectGitignore(v: Boolean) = viewModelScope.launch { prefs.setRespectGitignore(v) }
     fun setConfirmDelete(v: Boolean) = viewModelScope.launch { prefs.setConfirmDelete(v) }
-    fun setWasmEnabled(v: Boolean) = viewModelScope.launch { prefs.setWasmEnabled(v) }
+    fun setWasmEnabled(v: Boolean) = viewModelScope.launch {
+        prefs.setWasmEnabled(v)
+        if (!v) {
+            WamrRuntimeBridge.evictAll()
+            toast("WASM extensions disabled (cached instances evicted)")
+        }
+    }
     fun setWasmLimits(memMb: Int, fuelM: Int) = viewModelScope.launch { prefs.setWasmLimits(memMb, fuelM) }
     fun setOnboardingCompleted(v: Boolean) = viewModelScope.launch { prefs.setOnboardingCompleted(v) }
 
@@ -364,6 +387,10 @@ class WorkbenchViewModel(
     }
 
     fun openSearchMatch(match: SearchMatch) {
+        if (!match.uriString.isNullOrBlank()) {
+            openFile(match.uriString, setActive = true, jumpTo = Pair(match.line, match.column))
+            return
+        }
         val rootUri = preferences.value.activeTreeUri ?: return
         val parsed = Uri.parse(rootUri)
         if (parsed.scheme == "file") {
@@ -472,11 +499,34 @@ class WorkbenchViewModel(
         val tab = _uiState.value.openTabs.firstOrNull { it.uriString == activeUri } ?: return@launch
         if (tab.isReadOnlyBinary) return@launch
         var textToWrite = tab.content
-        if (preferences.value.formatOnSave && tab.languageLabel == "JSON") {
-            val formatted = withContext(Dispatchers.Default) {
-                core.formatJson(textToWrite.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)
+        if (preferences.value.formatOnSave) {
+            val p = preferences.value
+            val extFmt = if (p.wasmExecutionEnabled) {
+                extManager.findFormatterForFile(_uiState.value.installedExtensions, tab.title)
+            } else null
+            if (extFmt != null && extFmt.second.handler.isNotBlank()) {
+                val res = extManager.executeDocHandler(
+                    ext = extFmt.first,
+                    handlerName = extFmt.second.handler,
+                    inputUtf8 = textToWrite.toByteArray(Charsets.UTF_8),
+                    wasmEnabled = p.wasmExecutionEnabled,
+                    memoryCapMb = p.wasmMemoryCapMb,
+                    fuelMillions = p.wasmFuelMillions,
+                )
+                if (res.ok && res.output.isNotEmpty()) {
+                    textToWrite = res.output
+                } else if (tab.languageLabel == "JSON") {
+                    val formatted = withContext(Dispatchers.Default) {
+                        core.formatJson(textToWrite.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)
+                    }
+                    if (formatted != null) textToWrite = formatted
+                }
+            } else if (tab.languageLabel == "JSON") {
+                val formatted = withContext(Dispatchers.Default) {
+                    core.formatJson(textToWrite.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)
+                }
+                if (formatted != null) textToWrite = formatted
             }
-            if (formatted != null) textToWrite = formatted
         }
         var bytes = textToWrite.toByteArray(Charsets.UTF_8)
         if (core.isNativeLinked) {
@@ -550,31 +600,31 @@ class WorkbenchViewModel(
             return
         }
         val parsed = Uri.parse(rootUri)
-        if (parsed.scheme != "file" || parsed.path.isNullOrBlank()) {
-            _uiState.update {
-                it.copy(
-                    searchPage = SearchPage(
-                        0,
-                        emptyList(),
-                        "SAF content:// trees do not expose POSIX paths to Blood cscode-core directly yet. Open a local folder path for fast workspace search.",
-                    ),
-                )
-            }
-            return
-        }
         searchJob?.cancel()
         _uiState.update { it.copy(isSearching = true, searchOffset = offset) }
         val p = preferences.value
         val s = _uiState.value
         searchJob = viewModelScope.launch {
-            val page = withContext(Dispatchers.IO) {
-                core.searchPage(
-                    rootPath = parsed.path!!,
+            val page = if (parsed.scheme == "file" && !parsed.path.isNullOrBlank()) {
+                withContext(Dispatchers.IO) {
+                    core.searchPage(
+                        rootPath = parsed.path!!,
+                        query = query,
+                        offset = offset,
+                        limit = 50,
+                        includeHidden = p.showHiddenFiles,
+                        respectGitignore = p.respectGitignore,
+                        caseSensitive = s.searchCaseSensitive,
+                        isRegex = s.searchRegex,
+                    ).copy(backend = "Blood core")
+                }
+            } else {
+                repo.searchSafWorkspace(
+                    rootUriString = rootUri,
                     query = query,
                     offset = offset,
                     limit = 50,
                     includeHidden = p.showHiddenFiles,
-                    respectGitignore = p.respectGitignore,
                     caseSensitive = s.searchCaseSensitive,
                     isRegex = s.searchRegex,
                 )
@@ -598,14 +648,158 @@ class WorkbenchViewModel(
 
     fun inspectExtensionUri(uriString: String) = viewModelScope.launch {
         val bytes = repo.readBytes(uriString, maxBytes = 16 * 1024 * 1024)
-        val summary = withContext(Dispatchers.Default) {
-            core.validateCsextBytes(bytes)
-        }
-        _uiState.update { s ->
-            s.copy(
-                inspectedExtensions = (listOf(summary) + s.inspectedExtensions).take(20),
-                statusMessage = if (summary.ok) "Validated ${summary.name} v${summary.version}" else "Rejected: ${summary.errorMessage}",
+        val (installed, msg) = extManager.installFromBytes(bytes)
+        if (installed != null) {
+            val list = extManager.loadInstalled()
+            val summary = ExtensionSummary(
+                ok = true,
+                id = installed.id,
+                name = installed.name,
+                version = installed.version,
+                wasmEntry = installed.wasmEntry,
+                permissions = installed.permissions,
             )
+            _uiState.update { s ->
+                s.copy(
+                    installedExtensions = list,
+                    pendingConsentExt = installed,
+                    inspectedExtensions = (listOf(summary) + s.inspectedExtensions).take(20),
+                    statusMessage = msg,
+                )
+            }
+        } else {
+            val rej = ExtensionSummary(ok = false, errorMessage = msg)
+            _uiState.update { s ->
+                s.copy(
+                    inspectedExtensions = (listOf(rej) + s.inspectedExtensions).take(20),
+                    statusMessage = msg,
+                )
+            }
+        }
+    }
+
+    fun installBundledDemoExtension() = viewModelScope.launch {
+        val (installed, msg) = extManager.installBundledDemo()
+        if (installed != null) {
+            val list = extManager.loadInstalled()
+            _uiState.update { s ->
+                s.copy(
+                    installedExtensions = list,
+                    pendingConsentExt = installed,
+                    statusMessage = msg,
+                )
+            }
+        } else {
+            toast(msg)
+        }
+    }
+
+    fun requestToggleExtension(ext: InstalledExtension, enable: Boolean) {
+        if (enable && !ext.permissionsApproved) {
+            _uiState.update { it.copy(pendingConsentExt = ext) }
+            return
+        }
+        viewModelScope.launch {
+            val list = extManager.setEnabled(ext.id, enabled = enable)
+            _uiState.update { it.copy(installedExtensions = list, statusMessage = "${ext.name} ${if (enable) "enabled" else "disabled"}") }
+        }
+    }
+
+    fun approveAndEnableExtension(ext: InstalledExtension) = viewModelScope.launch {
+        val list = extManager.setEnabled(ext.id, enabled = true, approved = true)
+        _uiState.update {
+            it.copy(
+                installedExtensions = list,
+                pendingConsentExt = null,
+                statusMessage = "${ext.name} enabled (permissions approved)",
+            )
+        }
+    }
+
+    fun dismissConsentDialog() = _uiState.update { it.copy(pendingConsentExt = null) }
+
+    fun reloadExtension(extId: String) = viewModelScope.launch {
+        val (list, msg) = extManager.reloadExtension(extId)
+        _uiState.update { it.copy(installedExtensions = list, statusMessage = msg) }
+    }
+
+    fun uninstallExtension(extId: String) = viewModelScope.launch {
+        val list = extManager.uninstall(extId)
+        _uiState.update { it.copy(installedExtensions = list, pendingConsentExt = null, statusMessage = "Extension uninstalled") }
+    }
+
+    fun probeExtensionApi(ext: InstalledExtension) = viewModelScope.launch {
+        val p = preferences.value
+        val res = extManager.probeApiVersion(ext, p.wasmExecutionEnabled, p.wasmMemoryCapMb, p.wasmFuelMillions)
+        val updated = _uiState.value.installedExtensions.map { item ->
+            if (item.id == ext.id) {
+                if (res.ok) item.copy(lastApiVersion = res.output.toIntOrNull(), lastError = null)
+                else item.copy(lastError = res.error)
+            } else item
+        }
+        _uiState.update {
+            it.copy(
+                installedExtensions = updated,
+                statusMessage = if (res.ok) "${ext.name} ext_api_version() = ${res.output}" else "Probe failed: ${res.error}",
+            )
+        }
+    }
+
+    fun runExtensionCommand(ext: InstalledExtension, cmd: ExtCommandSpec) = viewModelScope.launch {
+        if (cmd.handler.isBlank()) {
+            toast("Command '${cmd.title}' has no WASM handler")
+            return@launch
+        }
+        val activeUri = _uiState.value.activeTabUri
+        val tab = _uiState.value.openTabs.firstOrNull { it.uriString == activeUri }
+        if (tab == null) {
+            toast("Open a document first to run ${cmd.title}")
+            return@launch
+        }
+        val p = preferences.value
+        val res = extManager.executeDocHandler(
+            ext = ext,
+            handlerName = cmd.handler,
+            inputUtf8 = tab.content.toByteArray(Charsets.UTF_8),
+            wasmEnabled = p.wasmExecutionEnabled,
+            memoryCapMb = p.wasmMemoryCapMb,
+            fuelMillions = p.wasmFuelMillions,
+        )
+        if (!res.ok) {
+            toast("${ext.name}: ${res.error}")
+            return@launch
+        }
+        if (cmd.handler.contains("lint", ignoreCase = true) || cmd.id.contains("lint", ignoreCase = true)) {
+            val raw = res.output
+            val diag = if (raw == "OK") {
+                JsonDiagnostic(ok = true)
+            } else if (raw.startsWith("ERR\t")) {
+                val parts = raw.split('\t', limit = 4)
+                JsonDiagnostic(
+                    ok = false,
+                    line = parts.getOrNull(1)?.toIntOrNull() ?: 1,
+                    column = parts.getOrNull(2)?.toIntOrNull() ?: 1,
+                    message = parts.getOrElse(3) { raw },
+                )
+            } else {
+                JsonDiagnostic(ok = false, line = 1, column = 1, message = raw)
+            }
+            _uiState.update {
+                it.copy(
+                    activeJsonDiag = diag,
+                    statusMessage = if (diag.ok) "${ext.name} lint: OK" else "Lint ${diag.line}:${diag.column} — ${diag.message}",
+                )
+            }
+        } else {
+            _uiState.update { s ->
+                s.copy(
+                    openTabs = s.openTabs.map { t ->
+                        if (t.uriString == tab.uriString) t.copy(content = res.output, isModified = true) else t
+                    },
+                    statusMessage = "Ran ${cmd.title} (WAMR)",
+                )
+            }
+            _uiState.value.openTabs.firstOrNull { it.uriString == tab.uriString }?.let { scheduleJsonCheck(it) }
         }
     }
 
@@ -635,9 +829,10 @@ class WorkbenchViewModel(
         private val core: EditorCoreDriver,
         private val prefs: PreferencesStore,
         private val repo: WorkspaceRepository,
+        private val extManager: ExtensionManager,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            WorkbenchViewModel(core, prefs, repo) as T
+            WorkbenchViewModel(core, prefs, repo, extManager) as T
     }
 }

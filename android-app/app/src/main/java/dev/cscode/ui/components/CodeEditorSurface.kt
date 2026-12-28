@@ -82,7 +82,7 @@ class EditorHandle {
     fun prevMatch() { editor?.searcher?.gotoPrevious() }
     fun replaceCurrent(replacement: String) {
         val s = editor?.searcher ?: return
-        if (s.isMatchedPositionSelected) s.replaceThis(replacement)
+        if (s.isMatchedPositionSelected) s.replaceCurrentMatch(replacement)
     }
 
     fun replaceAll(replacement: String) { editor?.searcher?.replaceAll(replacement) }

@@ -39,7 +39,7 @@ private val FOSS_LICENSES = listOf(
     LicenseEntry("sora-editor 0.24.4", "LGPL-2.1", "io.github.rosemoe:editor — source at github.com/Rosemoe/sora-editor"),
     LicenseEntry("language-textmate 0.24.4", "LGPL-2.1", "Deps: gson (Apache-2.0), jcodings/joni (MIT), snakeyaml-engine (Apache-2.0)"),
     LicenseEntry("Haze 1.7.2", "Apache-2.0", "dev.chrisbanes.haze:haze-android — github.com/chrisbanes/haze"),
-    LicenseEntry("WAMR 2.4.6 (planned M4)", "Apache-2.0 WITH LLVM-exception", "Sandboxed WebAssembly runtime for .csext plugins"),
+    LicenseEntry("WAMR 2.4.6", "Apache-2.0 WITH LLVM-exception", "Sandboxed classic interpreter for .csext plugins (no WASI/AOT/JIT)"),
     LicenseEntry("AndroidX / Jetpack Compose / Kotlin", "Apache-2.0", "compose-bom 2026.01.00, core-ktx 1.17.0, datastore 1.1.7"),
     LicenseEntry("JetBrains Mono v2.304", "OFL-1.1", "Bundled Regular/Bold TTFs — github.com/JetBrains/JetBrainsMono"),
     LicenseEntry("CS Code TextMate Grammars (17)", "MIT", "Original minimal grammars (HTML/CSS/JS/JSON/MD/Blood/MCFN/INI/TOML/XML/YAML/GD/Py/C/RS/GLSL/SH)"),

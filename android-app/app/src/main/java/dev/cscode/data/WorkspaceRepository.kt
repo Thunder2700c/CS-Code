@@ -9,12 +9,17 @@ import dev.cscode.core.EditorCoreDriver
 import dev.cscode.core.FileClass
 import dev.cscode.core.LineEnding
 import dev.cscode.core.PasteResult
+import dev.cscode.core.SearchMatch
+import dev.cscode.core.SearchPage
 import dev.cscode.core.WorkspaceEntry
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.regex.Pattern
 
 class WorkspaceRepository(
     private val context: Context,
@@ -344,6 +349,130 @@ class WorkspaceRepository(
             cur = cur.findFile(seg) ?: return null
         }
         return cur.takeIf { it.isFile }
+    }
+
+    /**
+     * Returns a workspace-relative POSIX path (e.g. `sub/page.html`) for nested HTML preview
+     * asset resolution, or null if outside workspace root.
+     */
+    fun relativePathInWorkspace(rootUriString: String, targetUriString: String): String? {
+        val rootUri = Uri.parse(rootUriString)
+        val targetUri = Uri.parse(targetUriString)
+        if (rootUri.scheme == "file" && targetUri.scheme == "file") {
+            val rootPath = runCatching { File(rootUri.path ?: "").canonicalPath }.getOrNull() ?: return null
+            val targetPath = runCatching { File(targetUri.path ?: "").canonicalPath }.getOrNull() ?: return null
+            if (!targetPath.startsWith(rootPath + File.separator)) return null
+            return targetPath.removePrefix(rootPath + File.separator).replace(File.separatorChar, '/')
+        }
+        if (rootUri.scheme != "file" && targetUri.scheme != "file") {
+            val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(rootUri) }.getOrNull() ?: return null
+            val targetDocId = runCatching { DocumentsContract.getDocumentId(targetUri) }.getOrNull() ?: return null
+            if (targetDocId.startsWith("$rootDocId/")) {
+                return targetDocId.removePrefix("$rootDocId/").trimStart('/')
+            }
+            if (rootDocId.endsWith(":") && targetDocId.startsWith(rootDocId)) {
+                return targetDocId.removePrefix(rootDocId).trimStart('/')
+            }
+        }
+        return null
+    }
+
+    /**
+     * Bounded streaming Kotlin fallback search for SAF `content://` trees (since Android SAF
+     * does not expose POSIX paths to Blood `cscode_search_page`). Supports literal & regex,
+     * case sensitivity, hidden-file toggle, cooperative cancellation, and pagination.
+     */
+    suspend fun searchSafWorkspace(
+        rootUriString: String,
+        query: String,
+        offset: Int,
+        limit: Int,
+        includeHidden: Boolean,
+        caseSensitive: Boolean,
+        isRegex: Boolean,
+    ): SearchPage = withContext(Dispatchers.IO) {
+        val rootDoc = DocumentFile.fromTreeUri(context, Uri.parse(rootUriString))
+            ?: return@withContext SearchPage(0, emptyList(), "Could not open SAF folder tree", backend = "SAF fallback")
+        val pattern: Pattern? = if (isRegex) {
+            runCatching {
+                Pattern.compile(query, if (caseSensitive) 0 else Pattern.CASE_INSENSITIVE)
+            }.getOrElse {
+                return@withContext SearchPage(0, emptyList(), "Invalid regex: ${it.message}", backend = "SAF fallback")
+            }
+        } else null
+        val needle = if (caseSensitive) query else query.lowercase()
+
+        val allMatches = mutableListOf<SearchMatch>()
+        var filesVisited = 0
+        val maxFiles = 600
+        val maxMatches = 500
+        val maxFileBytes = 2 * 1024 * 1024
+
+        suspend fun walk(dir: DocumentFile, prefix: String, depth: Int) {
+            if (depth > 12 || filesVisited >= maxFiles || allMatches.size >= maxMatches) return
+            currentCoroutineContext().ensureActive()
+            for (child in dir.listFiles()) {
+                if (filesVisited >= maxFiles || allMatches.size >= maxMatches) return
+                currentCoroutineContext().ensureActive()
+                val name = child.name ?: continue
+                if (!includeHidden && name.startsWith(".")) continue
+                val rel = if (prefix.isEmpty()) name else "$prefix/$name"
+                if (child.isDirectory) {
+                    walk(child, rel, depth + 1)
+                } else if (child.isFile) {
+                    val cls = core.classifyPath(name)
+                    if (cls == FileClass.BINARY || cls == FileClass.ARCHIVE || cls == FileClass.EXTENSION_PKG) continue
+                    if (child.length() > maxFileBytes) continue
+                    filesVisited++
+                    val bytes = runCatching {
+                        context.contentResolver.openInputStream(child.uri)?.use { ins ->
+                            val out = ByteArrayOutputStream()
+                            val buf = ByteArray(16 * 1024)
+                            var rem = maxFileBytes
+                            while (rem > 0) {
+                                val r = ins.read(buf, 0, minOf(buf.size, rem))
+                                if (r <= 0) break
+                                out.write(buf, 0, r)
+                                rem -= r
+                            }
+                            out.toByteArray()
+                        }
+                    }.getOrNull() ?: continue
+                    if (isLikelyBinary(bytes)) continue
+                    val lines = bytes.toString(Charsets.UTF_8).lineSequence()
+                    var lineNo = 0
+                    for (lineText in lines) {
+                        lineNo++
+                        if (allMatches.size >= maxMatches) break
+                        val colIdx = if (pattern != null) {
+                            val m = pattern.matcher(lineText)
+                            if (m.find()) m.start() else -1
+                        } else {
+                            val hay = if (caseSensitive) lineText else lineText.lowercase()
+                            hay.indexOf(needle)
+                        }
+                        if (colIdx >= 0) {
+                            allMatches += SearchMatch(
+                                path = rel,
+                                line = lineNo,
+                                column = colIdx + 1,
+                                preview = lineText.trim().take(160),
+                                uriString = child.uri.toString(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        walk(rootDoc, "", 0)
+        val safeOffset = offset.coerceIn(0, allMatches.size)
+        val pageItems = allMatches.drop(safeOffset).take(limit.coerceAtLeast(1))
+        SearchPage(
+            totalMatches = allMatches.size,
+            items = pageItems,
+            backend = "SAF fallback",
+        )
     }
 
     fun resolveDisplayName(uriString: String): String {

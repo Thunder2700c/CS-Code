@@ -5,7 +5,9 @@ import android.graphics.Typeface
 import dev.cscode.ui.theme.CSCodePalette
 import io.github.rosemoe.sora.langs.textmate.TextMateColorScheme
 import io.github.rosemoe.sora.langs.textmate.TextMateLanguage
+import io.github.rosemoe.sora.langs.textmate.registry.GrammarRegistry
 import io.github.rosemoe.sora.langs.textmate.registry.ThemeRegistry
+import io.github.rosemoe.sora.langs.textmate.registry.model.DefaultGrammarDefinition
 import io.github.rosemoe.sora.langs.textmate.registry.model.ThemeModel
 import org.eclipse.tm4e.core.registry.IGrammarSource
 import org.eclipse.tm4e.core.registry.IThemeSource
@@ -39,6 +41,7 @@ object TextMateManager {
     )
 
     private val themeCache = ConcurrentHashMap<String, ThemeModel>()
+    private val scopeCache = ConcurrentHashMap<String, String>()
     @Volatile private var jetBrainsRegular: Typeface? = null
 
     fun resolveTypeface(context: Context, fontFamily: String): Typeface {
@@ -86,15 +89,21 @@ object TextMateManager {
     ): TextMateLanguage? {
         val assetFile = grammarFileByLang[languageLabel] ?: return null
         return runCatching {
-            val stream = context.assets.open("textmate/$assetFile")
-            val grammarSource = IGrammarSource.fromInputStream(stream, assetFile, Charsets.UTF_8)
-            val themeJson = buildThemeJson(palette)
-            val themeSource = IThemeSource.fromInputStream(
-                ByteArrayInputStream(themeJson.toByteArray(Charsets.UTF_8)),
-                "${palette.id}.json",
-                Charsets.UTF_8,
-            )
-            TextMateLanguage.create(grammarSource, themeSource).apply {
+            val themeModel = buildThemeModel(palette)
+            val themeRegistry = ThemeRegistry.getInstance()
+            themeRegistry.loadTheme(themeModel, true)
+            val grammarRegistry = GrammarRegistry.getInstance()
+            val scopeName = scopeCache.getOrPut(assetFile) {
+                val stream = context.assets.open("textmate/$assetFile")
+                val grammarSource = IGrammarSource.fromInputStream(stream, assetFile, Charsets.UTF_8)
+                val def = DefaultGrammarDefinition.withGrammarSource(
+                    grammarSource,
+                    assetFile.removeSuffix(".tmLanguage.json"),
+                    null,
+                )
+                grammarRegistry.loadGrammar(def).scopeName
+            }
+            TextMateLanguage.create(scopeName, grammarRegistry, themeRegistry, false).apply {
                 setTabSize(tabSize)
                 useTab(!insertSpaces)
                 isAutoCompleteEnabled = false

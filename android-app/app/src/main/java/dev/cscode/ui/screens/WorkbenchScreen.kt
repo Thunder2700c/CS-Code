@@ -486,12 +486,20 @@ fun WorkbenchScreen(
                                 }
                                 if (searchPage?.error != null) {
                                     Text(
-                                        text = searchPage.error,
+                                        text = "[${searchPage.backend}] ${searchPage.error}",
                                         color = palette.warning,
                                         fontSize = 10.sp,
                                         fontFamily = FontFamily.Monospace,
                                     )
                                 } else {
+                                    if (searchPage != null) {
+                                        Text(
+                                            text = "${searchPage.totalMatches} match(es) · ${searchPage.backend}",
+                                            color = palette.textMuted,
+                                            fontSize = 9.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                        )
+                                    }
                                     LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                         val itemsList = searchPage?.items.orEmpty()
                                         items(
