@@ -1,0 +1,63 @@
+{
+  "name": "Shell",
+  "scopeName": "source.shell",
+  "fileTypes": [
+    "sh",
+    "bash"
+  ],
+  "patterns": [
+    {
+      "name": "comment.line.number-sign",
+      "match": "#.*$"
+    },
+    {
+      "name": "string.quoted.double",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "string.quoted.single",
+      "begin": "'",
+      "end": "'",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "string.quoted.template",
+      "begin": "`",
+      "end": "`",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "constant.numeric",
+      "match": "\\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b"
+    },
+    {
+      "name": "keyword.control.shell",
+      "match": "\\b(?:if|then|elif|else|fi|for|in|do|done|while|until|case|esac|function|return|exit|export|local|readonly|set|unset|shift|source|echo|printf|test)\\b"
+    },
+    {
+      "name": "variable.other.shell",
+      "match": "\\$[a-zA-Z_][a-zA-Z0-9_]*|\\$\\{[^}]+\\}|\\$[0-9@#?*!]"
+    },
+    {
+      "name": "keyword.operator",
+      "match": "[+\\-*/%=&|^!<>?:]+"
+    }
+  ]
+}

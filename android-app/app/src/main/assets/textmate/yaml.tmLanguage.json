@@ -1,0 +1,48 @@
+{
+  "name": "YAML",
+  "scopeName": "source.yaml",
+  "fileTypes": [
+    "yaml",
+    "yml"
+  ],
+  "patterns": [
+    {
+      "name": "comment.line.number-sign",
+      "match": "#.*$"
+    },
+    {
+      "name": "string.quoted.double",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "string.quoted.single",
+      "begin": "'",
+      "end": "'",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "support.type.property-name.yaml",
+      "match": "^\\s*-?\\s*[a-zA-Z0-9_.-]+(?=\\s*:)"
+    },
+    {
+      "name": "constant.language.yaml",
+      "match": "\\b(?:true|false|null|yes|no|~)\\b"
+    },
+    {
+      "name": "constant.numeric",
+      "match": "\\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b"
+    }
+  ]
+}

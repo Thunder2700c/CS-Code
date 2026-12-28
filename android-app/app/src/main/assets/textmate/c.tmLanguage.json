@@ -1,0 +1,68 @@
+{
+  "name": "C/C++",
+  "scopeName": "source.c",
+  "fileTypes": [
+    "c",
+    "h",
+    "cpp",
+    "hpp",
+    "cc"
+  ],
+  "patterns": [
+    {
+      "name": "comment.line.double-slash",
+      "match": "//.*$"
+    },
+    {
+      "name": "comment.block",
+      "begin": "/\\*",
+      "end": "\\*/"
+    },
+    {
+      "name": "string.quoted.double",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "string.quoted.single",
+      "begin": "'",
+      "end": "'",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "constant.numeric",
+      "match": "\\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b"
+    },
+    {
+      "name": "keyword.control.directive.c",
+      "match": "^\\s*#\\s*[a-zA-Z_]+"
+    },
+    {
+      "name": "keyword.control.c",
+      "match": "\\b(?:if|else|for|while|do|switch|case|default|break|continue|return|struct|union|enum|typedef|sizeof|static|extern|const|volatile|inline|class|namespace|template|typename|public|private|protected|virtual|override|new|delete|nullptr|true|false|NULL)\\b"
+    },
+    {
+      "name": "storage.type.c",
+      "match": "\\b(?:void|char|short|int|long|float|double|signed|unsigned|bool|size_t|int8_t|int16_t|int32_t|int64_t|uint8_t|uint16_t|uint32_t|uint64_t|auto)\\b"
+    },
+    {
+      "name": "entity.name.function",
+      "match": "\\b([a-zA-Z_][a-zA-Z0-9_]*)\\s*(?=\\()"
+    },
+    {
+      "name": "keyword.operator",
+      "match": "[+\\-*/%=&|^!<>?:]+"
+    }
+  ]
+}

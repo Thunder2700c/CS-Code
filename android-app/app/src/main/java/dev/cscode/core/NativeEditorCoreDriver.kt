@@ -52,6 +52,11 @@ class NativeEditorCoreDriver : EditorCoreDriver {
         }
     }
 
+    override fun formatJson(bytes: ByteArray): ByteArray? {
+        if (!isNativeLinked) return null
+        return nativeFormatJson(bytes)
+    }
+
     override fun atomicWrite(path: String, content: ByteArray, durable: Boolean): Boolean {
         if (!isNativeLinked) return false
         return nativeAtomicWrite(path.toByteArray(Charsets.UTF_8), content, durable) == 0
@@ -152,6 +157,7 @@ class NativeEditorCoreDriver : EditorCoreDriver {
     private external fun nativeIsLinked(): Boolean
     private external fun nativeClassifyPath(pathUtf8: ByteArray): Int
     private external fun nativeValidateJson(jsonBytes: ByteArray): String
+    private external fun nativeFormatJson(jsonBytes: ByteArray): ByteArray?
     private external fun nativeAtomicWrite(pathUtf8: ByteArray, content: ByteArray, durable: Boolean): Int
     private external fun nativeConvertEol(content: ByteArray, targetCrlf: Boolean): ByteArray?
     private external fun nativeBracketMatch(content: ByteArray, cursor: Long): LongArray

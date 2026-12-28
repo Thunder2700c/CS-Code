@@ -63,6 +63,16 @@ pub fn cscode_validate_json(json_bytes: [u8], mut out_buf: [u8]) -> i32 {
     write_bytes_into(b.view_of(), mut out_buf)
 }
 
+/// C-ABI: pretty-print JSON (2-space indent) into `out_buf`. Returns bytes written or negative error.
+@export("cscode_format_json")
+pub fn cscode_format_json(json_bytes: [u8], mut out_buf: [u8]) -> i32 {
+    let formatted = format_json(json_bytes) catch {
+        std.Malformed { .. } => return CABI_ERR_UTF8
+        std.json.Bad { .. } => return CABI_ERR_SYNTAX
+    }
+    write_bytes_into(std.bytes.of_str(formatted).view_of(), mut out_buf)
+}
+
 /// C-ABI: atomic write (`durable != 0` fsyncs file and parent dir).
 @export("cscode_atomic_write")
 pub fn cscode_atomic_write(path_utf8: [u8], content: [u8], durable: i32) -> i32 {

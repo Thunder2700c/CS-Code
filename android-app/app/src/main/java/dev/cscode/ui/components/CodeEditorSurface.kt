@@ -1,6 +1,5 @@
 package dev.cscode.ui.components
 
-import android.graphics.Typeface
 import android.view.ViewGroup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,23 +11,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.cscode.core.JsonDiagnostic
+import dev.cscode.ui.editor.TextMateManager
 import dev.cscode.ui.theme.CSCodePalette
 import dev.cscode.ui.theme.LocalCSPalette
 import dev.cscode.ui.theme.LocalGlassTokens
 import io.github.rosemoe.sora.event.ContentChangeEvent
 import io.github.rosemoe.sora.event.SelectionChangeEvent
+import io.github.rosemoe.sora.lang.EmptyLanguage
 import io.github.rosemoe.sora.lang.diagnostic.DiagnosticRegion
 import io.github.rosemoe.sora.lang.diagnostic.DiagnosticsContainer
+import io.github.rosemoe.sora.langs.textmate.TextMateLanguage
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.SelectionMovement
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 
 /**
- * Controller handle letting the Compose accessory bar, Jump-to-Line, and Find/Replace drive
- * the native `sora-editor` 0.24.4 view without storing View leaks inside ViewModel.
+ * Controller handle letting the Compose accessory bar, Command Palette, Jump-to-Line,
+ * and workspace search drive the native `sora-editor` 0.24.4 view cleanly.
  */
 class EditorHandle {
     internal var editor: CodeEditor? = null
@@ -53,10 +56,13 @@ class EditorHandle {
 
     fun undo() { editor?.undo() }
     fun redo() { editor?.redo() }
-    fun jumpToLine(oneBasedLine: Int) {
+
+    fun jumpToLine(oneBasedLine: Int, oneBasedCol: Int = 1) {
         val e = editor ?: return
-        val target = (oneBasedLine - 1).coerceIn(0, (e.lineCount - 1).coerceAtLeast(0))
-        e.jumpToLine(target)
+        val lineIdx = (oneBasedLine - 1).coerceIn(0, (e.lineCount - 1).coerceAtLeast(0))
+        val colIdx = (oneBasedCol - 1).coerceIn(0, e.text.getColumnCount(lineIdx))
+        e.setSelection(lineIdx, colIdx)
+        e.jumpToLine(lineIdx)
     }
 
     fun search(query: String, caseSensitive: Boolean, isRegex: Boolean) {
@@ -84,28 +90,41 @@ class EditorHandle {
 }
 
 /**
- * Sacred high-contrast code canvas wrapping `io.github.rosemoe.sora.widget.CodeEditor`.
- * Near-opaque backing (0.97 dark / 0.99 light) — zero blur over scrolling code text.
+ * Sacred high-contrast code canvas wrapping `io.github.rosemoe.sora.widget.CodeEditor`
+ * with bundled MIT TextMate grammars, JetBrains Mono (OFL-1.1), and dynamic 11-theme colors.
  */
 @Composable
 fun CodeEditorSurface(
     tabKey: String,
+    languageLabel: String,
     text: String,
     fontSizeSp: Int,
+    fontFamily: String,
     tabSize: Int,
+    insertSpaces: Boolean,
     wordWrap: Boolean,
     showLineNumbers: Boolean,
+    bracketHighlight: Boolean,
     diagnostic: JsonDiagnostic?,
+    pendingJump: Pair<Int, Int>?,
+    onJumpConsumed: () -> Unit,
     handle: EditorHandle,
     onTextChanged: (String) -> Unit,
     onCursorChanged: (Int, Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val palette = LocalCSPalette.current
     val tokens = LocalGlassTokens.current
     val shape = RoundedCornerShape(20.dp)
     val lastBoundKey = remember { arrayOf("") }
+    val lastLangKey = remember { arrayOf("") }
+    val lastThemeId = remember { arrayOf("") }
     val ignoreCallback = remember { booleanArrayOf(false) }
+
+    val resolvedTypeface = remember(fontFamily) {
+        TextMateManager.resolveTypeface(context, fontFamily)
+    }
 
     Box(
         modifier = modifier
@@ -122,9 +141,8 @@ fun CodeEditorSurface(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     )
-                    typefaceText = Typeface.MONOSPACE
-                    typefaceLineNumber = Typeface.MONOSPACE
-                    applyThemeScheme(this, palette)
+                    typefaceText = resolvedTypeface
+                    typefaceLineNumber = resolvedTypeface
                     subscribeEvent(ContentChangeEvent::class.java) { _, _ ->
                         if (!ignoreCallback[0]) {
                             onTextChanged(this.text.toString())
@@ -138,17 +156,42 @@ fun CodeEditorSurface(
             },
             update = { view ->
                 handle.editor = view
-                applyThemeScheme(view, palette)
+                view.typefaceText = resolvedTypeface
+                view.typefaceLineNumber = resolvedTypeface
                 view.setTextSize(fontSizeSp.toFloat())
                 view.setTabWidth(tabSize)
                 view.setWordwrap(wordWrap)
                 view.isLineNumberEnabled = showLineNumbers
+                view.isHighlightBracketPair = bracketHighlight
 
-                if (lastBoundKey[0] != tabKey) {
+                val langKey = "$languageLabel|$tabSize|$insertSpaces|${palette.id}"
+                if (lastLangKey[0] != langKey) {
+                    val tmLang = TextMateManager.createLanguage(context, languageLabel, palette, tabSize, insertSpaces)
+                    view.setEditorLanguage(tmLang ?: EmptyLanguage())
+                    lastLangKey[0] = langKey
+                    lastThemeId[0] = "" // force color scheme re-sync
+                } else {
+                    (view.editorLanguage as? TextMateLanguage)?.let {
+                        it.setTabSize(tabSize)
+                        it.useTab(!insertSpaces)
+                    }
+                }
+
+                if (lastThemeId[0] != palette.id) {
+                    applyThemeScheme(view, palette)
+                    lastThemeId[0] = palette.id
+                }
+
+                if (lastBoundKey[0] != tabKey || (view.text.toString() != text && !view.isFocused)) {
                     ignoreCallback[0] = true
                     view.setText(text)
                     lastBoundKey[0] = tabKey
                     ignoreCallback[0] = false
+                }
+
+                if (pendingJump != null) {
+                    handle.jumpToLine(pendingJump.first, pendingJump.second)
+                    onJumpConsumed()
                 }
 
                 if (diagnostic != null && !diagnostic.ok && diagnostic.line >= 1) {
@@ -180,20 +223,19 @@ fun CodeEditorSurface(
 }
 
 private fun applyThemeScheme(editor: CodeEditor, p: CSCodePalette) {
-    val scheme = EditorColorScheme().apply {
-        setColor(EditorColorScheme.WHOLE_BACKGROUND, p.editorBg.toArgb())
-        setColor(EditorColorScheme.LINE_NUMBER_BACKGROUND, p.gutterBg.toArgb())
-        setColor(EditorColorScheme.LINE_NUMBER, p.textMuted.copy(alpha = 0.55f).toArgb())
-        setColor(EditorColorScheme.LINE_NUMBER_CURRENT, p.text.toArgb())
-        setColor(EditorColorScheme.LINE_DIVIDER, p.border.toArgb())
-        setColor(EditorColorScheme.TEXT_NORMAL, p.text.toArgb())
-        setColor(EditorColorScheme.CURRENT_LINE, p.accent.copy(alpha = 0.09f).toArgb())
-        setColor(EditorColorScheme.SELECTION_INSERT, p.accent.toArgb())
-        setColor(EditorColorScheme.SELECTION_HANDLE, p.accent.toArgb())
-        setColor(EditorColorScheme.SELECTED_TEXT_BACKGROUND, p.accent.copy(alpha = 0.24f).toArgb())
-        setColor(EditorColorScheme.HIGHLIGHTED_DELIMITERS_FOREGROUND, p.secondary.toArgb())
-        setColor(EditorColorScheme.PROBLEM_ERROR, p.danger.toArgb())
-        setColor(EditorColorScheme.PROBLEM_WARNING, p.warning.toArgb())
-    }
+    val scheme = TextMateManager.createColorScheme(p) ?: EditorColorScheme()
+    scheme.setColor(EditorColorScheme.WHOLE_BACKGROUND, p.editorBg.toArgb())
+    scheme.setColor(EditorColorScheme.LINE_NUMBER_BACKGROUND, p.gutterBg.toArgb())
+    scheme.setColor(EditorColorScheme.LINE_NUMBER, p.textMuted.copy(alpha = 0.55f).toArgb())
+    scheme.setColor(EditorColorScheme.LINE_NUMBER_CURRENT, p.text.toArgb())
+    scheme.setColor(EditorColorScheme.LINE_DIVIDER, p.border.toArgb())
+    scheme.setColor(EditorColorScheme.TEXT_NORMAL, p.text.toArgb())
+    scheme.setColor(EditorColorScheme.CURRENT_LINE, p.accent.copy(alpha = 0.09f).toArgb())
+    scheme.setColor(EditorColorScheme.SELECTION_INSERT, p.accent.toArgb())
+    scheme.setColor(EditorColorScheme.SELECTION_HANDLE, p.accent.toArgb())
+    scheme.setColor(EditorColorScheme.SELECTED_TEXT_BACKGROUND, p.accent.copy(alpha = 0.24f).toArgb())
+    scheme.setColor(EditorColorScheme.HIGHLIGHTED_DELIMITERS_FOREGROUND, p.secondary.toArgb())
+    scheme.setColor(EditorColorScheme.PROBLEM_ERROR, p.danger.toArgb())
+    scheme.setColor(EditorColorScheme.PROBLEM_WARNING, p.warning.toArgb())
     editor.colorScheme = scheme
 }

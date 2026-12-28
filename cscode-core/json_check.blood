@@ -50,3 +50,9 @@ pub fn validate_json(bytes: [u8]) -> JsonDiag {
         }
     }
 }
+
+/// Prettifies valid RFC 8259 JSON with 2-space indentation using `std.json.format_pretty`.
+pub fn format_json(bytes: [u8]) -> str fails { std.Malformed, std.json.Bad } {
+    let text = std.text.from_utf8_slice(bytes)?
+    std.json.format_pretty(text)?
+}

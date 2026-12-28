@@ -1,4 +1,4 @@
-name: Build & Verify CS Code (M2 Compile-Only)
+name: Build & Verify CS Code (M3 Linked Blood Core)
 
 on:
   push:
@@ -72,10 +72,31 @@ jobs:
           ls -lh build/libcscode_core.so include/cscode_core.h
 
   android-compile-check:
-    name: Android Compile-Only Check (arm64-v8a, Stub JNI Mode)
+    name: Android Compile-Only Check (arm64-v8a, Linked Blood Core)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install host Clang/LLD for Blood cross-compile
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld curl
+
+      - name: Cache pinned Blood ${{ env.BLOOD_VERSION }}
+        id: blood-cache-android
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood
+          key: blood-linux-x86_64-${{ env.BLOOD_VERSION }}
+
+      - name: Install pinned Blood ${{ env.BLOOD_VERSION }}
+        if: steps.blood-cache-android.outputs.cache-hit != 'true'
+        run: |
+          curl --retry 5 --retry-delay 3 --retry-all-errors -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          BLOOD_VERSION="v${{ env.BLOOD_VERSION }}" sh install.sh
+
+      - name: Add Blood to PATH
+        run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Set up JDK 17 (Temurin)
         uses: actions/setup-java@v4
@@ -93,7 +114,23 @@ jobs:
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
 
-      - name: FOSS dependency audit (build files & resolved classpath)
+      - name: Cross-compile Blood cscode-core for android-arm64
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
+        working-directory: cscode-core
+        run: |
+          set -euo pipefail
+          OUT_SO="../android-app/app/src/main/jniLibs/arm64-v8a/libcscode_core.so"
+          mkdir -p include "$(dirname "$OUT_SO")"
+          blood build cscode_core \
+            --emit cdylib \
+            --target android-arm64 \
+            --emit-header include/cscode_core.h \
+            -o "$OUT_SO"
+          ls -lh "$OUT_SO"
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d "$OUT_SO" | grep -E "SONAME|NEEDED" || true
+
+      - name: FOSS dependency audit (build files)
         run: |
           set -euo pipefail
           if grep -riE "play-services|firebase|admob|crashlytics|com\.google\.android\.gms" \
@@ -108,13 +145,14 @@ jobs:
           fi
           echo "OK: zero proprietary/Play Services dependencies in build files"
 
-      - name: Compile Kotlin & assembleDebug (verification only — not released)
+      - name: Compile Kotlin & assembleDebug (Linked Blood JNI, verification only)
         working-directory: android-app
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
         run: |
           set -euo pipefail
-          echo "JNI mode: STUB (CSCODE_HAS_BLOOD_CORE=0) for M2 compile check"
+          test -f app/src/main/jniLibs/arm64-v8a/libcscode_core.so
+          echo "JNI mode: LINKED (CSCODE_HAS_BLOOD_CORE=1) -> libcscode_core.so"
           gradle --no-daemon --stacktrace :app:compileDebugKotlin :app:assembleDebug
           DEPS=$(gradle --no-daemon -q :app:dependencies --configuration debugRuntimeClasspath)
           if echo "$DEPS" | grep -iE "play-services|firebase|admob|crashlytics|com\.google\.android\.gms"; then
@@ -123,7 +161,7 @@ jobs:
           fi
           echo "OK: zero forbidden transitive dependencies in debugRuntimeClasspath"
 
-      - name: Inspect debug APK size & verify 16 KiB ELF alignment on .so libs
+      - name: Inspect debug APK size & verify 16 KiB ELF alignment on every .so
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
         run: |
@@ -142,6 +180,10 @@ jobs:
           with zipfile.ZipFile(apk) as zf, tempfile.TemporaryDirectory() as td:
               sos = [n for n in zf.namelist() if n.endswith(".so")]
               print(f"Found {len(sos)} native .so files:")
+              has_core = any(n.endswith("libcscode_core.so") for n in sos)
+              if not has_core:
+                  print("FAIL: libcscode_core.so missing from APK!")
+                  sys.exit(1)
               for name in sos:
                   out = os.path.join(td, os.path.basename(name))
                   with open(out, "wb") as f:

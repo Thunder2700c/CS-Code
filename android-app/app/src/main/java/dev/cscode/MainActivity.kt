@@ -3,6 +3,7 @@ package dev.cscode
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -15,11 +16,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -29,16 +30,21 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import dev.cscode.core.CommandItem
+import dev.cscode.core.FileClass
 import dev.cscode.ui.WorkbenchViewModel
 import dev.cscode.ui.components.AmbientBackdrop
 import dev.cscode.ui.components.CSRoute
+import dev.cscode.ui.components.CommandPaletteOverlay
 import dev.cscode.ui.components.FloatingGlassTopBar
 import dev.cscode.ui.screens.ExplorerScreen
 import dev.cscode.ui.screens.ExtensionsScreen
 import dev.cscode.ui.screens.OnboardingScreen
+import dev.cscode.ui.screens.PanelTab
 import dev.cscode.ui.screens.SettingsScreen
 import dev.cscode.ui.screens.WorkbenchScreen
 import dev.cscode.ui.theme.CSCodeTheme
+import dev.cscode.ui.theme.GlassIntensity
 import dev.cscode.ui.theme.GlassTier
 import dev.cscode.ui.theme.LocalCSPalette
 import dev.cscode.ui.theme.LocalGlassTokens
@@ -53,6 +59,8 @@ class MainActivity : ComponentActivity() {
         WorkbenchViewModel.Factory(app.coreDriver, app.prefsStore, app.workspaceRepo)
     }
 
+    private var paletteOpenCallback: (() -> Unit)? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -63,7 +71,14 @@ class MainActivity : ComponentActivity() {
             val uiState by viewModel.uiState.collectAsState()
             val systemDark = isSystemInDarkTheme()
             val palette = ThemeRegistry.resolve(prefs.themeId, prefs.followSystem, systemDark)
+
             var route by remember { mutableStateOf(CSRoute.EDITOR) }
+            var paletteVisible by remember { mutableStateOf(false) }
+            var panelRequest by remember { mutableStateOf<Pair<PanelTab, Long>?>(null) }
+            var findTrigger by remember { mutableLongStateOf(0L) }
+            var jumpTrigger by remember { mutableLongStateOf(0L) }
+
+            paletteOpenCallback = { paletteVisible = !paletteVisible }
 
             val treePicker = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocumentTree(),
@@ -91,6 +106,65 @@ class MainActivity : ComponentActivity() {
                         contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     viewModel.setWallpaperUri(uri.toString())
+                }
+            }
+
+            val commands = remember(uiState.openTabs, uiState.entries, prefs.wordWrap, prefs.themeId, prefs.glassIntensity) {
+                buildList {
+                    add(CommandItem("act_save", "Save Active File", "Editor") { viewModel.saveActiveTab(durable = true) })
+                    add(CommandItem("act_save_all", "Save All Modified Files", "Editor") { viewModel.saveAllTabs() })
+                    add(CommandItem("act_fmt_json", "Format / Prettify JSON (cscode-core)", "JSON") { viewModel.formatActiveJson() })
+                    add(CommandItem("act_find", "Find & Replace in File", "Editor") { route = CSRoute.EDITOR; findTrigger = System.nanoTime() })
+                    add(CommandItem("act_jump", "Go to Line...", "Editor") { route = CSRoute.EDITOR; jumpTrigger = System.nanoTime() })
+                    add(CommandItem("act_wrap", "Toggle Word Wrap", "Editor") { viewModel.setWordWrap(!prefs.wordWrap) })
+                    add(CommandItem("act_eol", "Toggle Line Ending (LF/CRLF)", "Editor") { viewModel.toggleActiveLineEnding() })
+                    add(CommandItem("act_close_saved", "Close Saved Tabs", "Editor") { viewModel.closeSavedTabs() })
+                    uiState.activeTabUri?.let { uri ->
+                        add(CommandItem("act_close_tab", "Close Active Tab", "Editor") { viewModel.closeTab(uri) })
+                    }
+
+                    add(CommandItem("view_explorer", "Open Explorer", "View") { route = CSRoute.EXPLORER })
+                    add(CommandItem("view_problems", "Show Problems Panel", "Panel") { route = CSRoute.EDITOR; panelRequest = PanelTab.PROBLEMS to System.nanoTime() })
+                    add(CommandItem("view_search", "Search in Workspace", "Panel") { route = CSRoute.EDITOR; panelRequest = PanelTab.SEARCH to System.nanoTime() })
+                    add(CommandItem("view_console", "Show JS Console", "Panel") { route = CSRoute.EDITOR; panelRequest = PanelTab.CONSOLE to System.nanoTime() })
+                    add(CommandItem("view_preview", "Open Offline Live Preview", "Panel") { route = CSRoute.EDITOR; panelRequest = PanelTab.PREVIEW to System.nanoTime() })
+                    add(CommandItem("view_ext", "Manage Extensions (.csext)", "Ext") { route = CSRoute.EXTENSIONS })
+                    add(CommandItem("view_settings", "Open Settings", "Prefs") { route = CSRoute.SETTINGS })
+
+                    // Open files jump
+                    uiState.entries.filterNot { it.isDirectory }.take(40).forEach { entry ->
+                        add(
+                            CommandItem(
+                                id = "file_${entry.id}",
+                                title = entry.name,
+                                category = "File",
+                                subtitle = entry.uriString.substringAfterLast("%2F").takeLast(48),
+                            ) {
+                                viewModel.openFile(entry.uriString)
+                                route = if (entry.fileClass == FileClass.EXTENSION_PKG) CSRoute.EXTENSIONS else CSRoute.EDITOR
+                            },
+                        )
+                    }
+
+                    // Theme switcher (all 11 palettes)
+                    ThemeRegistry.all.forEach { t ->
+                        add(CommandItem("theme_${t.id}", "Theme: ${t.name}", "Theme") {
+                            viewModel.setFollowSystem(false)
+                            viewModel.setTheme(t.id)
+                        })
+                    }
+
+                    // Glass Intensity presets
+                    GlassIntensity.entries.forEach { g ->
+                        add(CommandItem("glass_${g.name}", "Glass Intensity: ${g.label}", "Glass") {
+                            viewModel.setGlassIntensity(g)
+                        })
+                    }
+
+                    // Extension command hook slot (populated dynamically in Milestone 4)
+                    add(CommandItem("ext_hook_slot", "Extensions: Run WASM Command (M4 WAMR)", "Ext") {
+                        route = CSRoute.EXTENSIONS
+                    })
                 }
             }
 
@@ -139,7 +213,7 @@ class MainActivity : ComponentActivity() {
                                 CSRoute.SETTINGS -> "Settings"
                             }
                             val subtitle = when (route) {
-                                CSRoute.EDITOR -> if (prefs.activeTreeUri == null) "dev.cscode · Local" else "dev.cscode · SAF"
+                                CSRoute.EDITOR -> if (prefs.activeTreeUri == null) "dev.cscode · Local" else "dev.cscode · Workspace"
                                 CSRoute.EXPLORER -> "${uiState.entries.size} visible items"
                                 CSRoute.EXTENSIONS -> ".csext package validator"
                                 CSRoute.SETTINGS -> "Crimson Liquid Glass"
@@ -149,6 +223,7 @@ class MainActivity : ComponentActivity() {
                                 subtitle = subtitle,
                                 activeRoute = route,
                                 onNavigate = { route = it },
+                                onOpenPalette = { paletteVisible = true },
                             )
 
                             Box(modifier = Modifier.weight(1f).fillMaxSize()) {
@@ -156,24 +231,51 @@ class MainActivity : ComponentActivity() {
                                     CSRoute.EDITOR -> WorkbenchScreen(
                                         tabs = uiState.openTabs,
                                         activeTabUri = uiState.activeTabUri,
+                                        workspaceRootUri = prefs.activeTreeUri,
+                                        repo = viewModel.repo,
                                         jsonDiag = uiState.activeJsonDiag,
+                                        pendingJump = uiState.pendingJump,
+                                        onJumpConsumed = viewModel::clearPendingJump,
+                                        searchQuery = uiState.searchQuery,
+                                        searchRegex = uiState.searchRegex,
+                                        searchCaseSensitive = uiState.searchCaseSensitive,
+                                        searchPage = uiState.searchPage,
+                                        searchOffset = uiState.searchOffset,
+                                        isSearching = uiState.isSearching,
+                                        consoleLogs = uiState.consoleLogs,
                                         prefs = prefs,
                                         coreLinked = viewModel.isCoreLinked,
+                                        externalPanelRequest = panelRequest,
+                                        externalFindTrigger = findTrigger,
+                                        externalJumpTrigger = jumpTrigger,
                                         onSelectTab = viewModel::selectTab,
                                         onCloseTab = viewModel::closeTab,
                                         onCloseOthers = viewModel::closeOtherTabs,
                                         onCloseSaved = viewModel::closeSavedTabs,
                                         onContentChanged = viewModel::onActiveContentChanged,
                                         onCursorChanged = viewModel::onCursorChanged,
+                                        onFormatJson = viewModel::formatActiveJson,
                                         onSave = { viewModel.saveActiveTab(durable = true) },
                                         onToggleEol = viewModel::toggleActiveLineEnding,
                                         onOpenExplorer = { route = CSRoute.EXPLORER },
+                                        onSearchQueryChange = viewModel::updateSearchQuery,
+                                        onToggleSearchRegex = viewModel::toggleSearchRegex,
+                                        onToggleSearchCase = viewModel::toggleSearchCase,
+                                        onRunSearch = viewModel::runWorkspaceSearch,
+                                        onCancelSearch = viewModel::cancelWorkspaceSearch,
+                                        onOpenSearchMatch = { match ->
+                                            viewModel.openSearchMatch(match)
+                                            route = CSRoute.EDITOR
+                                        },
+                                        onConsoleLog = viewModel::addConsoleLog,
+                                        onClearConsole = viewModel::clearConsoleLogs,
                                     )
                                     CSRoute.EXPLORER -> ExplorerScreen(
                                         activeTreeUri = prefs.activeTreeUri,
                                         entries = uiState.entries,
                                         selectedIds = uiState.selectedIds,
                                         clipboard = uiState.clipboard,
+                                        pendingConflictNames = uiState.pendingConflictNames,
                                         showHidden = prefs.showHiddenFiles,
                                         confirmDelete = prefs.confirmDelete,
                                         onPickFolder = { treePicker.launch(null) },
@@ -183,13 +285,14 @@ class MainActivity : ComponentActivity() {
                                         onToggleExpandDir = viewModel::toggleExpandDir,
                                         onOpenFile = { entry ->
                                             viewModel.openFile(entry.uriString)
-                                            route = if (entry.fileClass == dev.cscode.core.FileClass.EXTENSION_PKG) CSRoute.EXTENSIONS else CSRoute.EDITOR
+                                            route = if (entry.fileClass == FileClass.EXTENSION_PKG) CSRoute.EXTENSIONS else CSRoute.EDITOR
                                         },
                                         onToggleSelect = viewModel::toggleSelect,
                                         onClearSelection = viewModel::clearSelection,
                                         onCut = { viewModel.setClipboard(isCut = true) },
                                         onCopy = { viewModel.setClipboard(isCut = false) },
-                                        onPaste = viewModel::pasteClipboard,
+                                        onPaste = viewModel::requestPasteClipboard,
+                                        onResolveConflict = viewModel::resolvePasteConflict,
                                         onCreate = viewModel::createItem,
                                         onRename = viewModel::renameSelected,
                                         onDelete = viewModel::deleteSelected,
@@ -212,6 +315,7 @@ class MainActivity : ComponentActivity() {
                                         onPickWallpaper = { wallpaperPicker.launch(arrayOf("image/*")) },
                                         onClearWallpaper = { viewModel.setWallpaperUri(null) },
                                         onSetFontSize = viewModel::setFontSize,
+                                        onSetFontFamily = viewModel::setFontFamily,
                                         onSetTabSize = viewModel::setTabSize,
                                         onSetInsertSpaces = viewModel::setInsertSpaces,
                                         onSetWordWrap = viewModel::setWordWrap,
@@ -237,6 +341,12 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
+
+                        CommandPaletteOverlay(
+                            visible = paletteVisible,
+                            commands = commands,
+                            onDismiss = { paletteVisible = false },
+                        )
                     }
 
                     uiState.statusMessage?.let { msg ->
@@ -261,6 +371,18 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN &&
+            event.keyCode == KeyEvent.KEYCODE_P &&
+            event.isCtrlPressed &&
+            event.isShiftPressed
+        ) {
+            paletteOpenCallback?.invoke()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onNewIntent(intent: Intent) {

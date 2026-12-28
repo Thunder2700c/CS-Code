@@ -105,6 +105,37 @@ Java_dev_cscode_core_NativeEditorCoreDriver_nativeValidateJson(
 #endif
 }
 
+JNIEXPORT jbyteArray JNICALL
+Java_dev_cscode_core_NativeEditorCoreDriver_nativeFormatJson(
+    JNIEnv *env, jobject thiz, jbyteArray jsonBytes
+) {
+    (void)thiz;
+#if defined(CSCODE_HAS_BLOOD_CORE) && CSCODE_HAS_BLOOD_CORE
+    if (jsonBytes == NULL) return NULL;
+    jsize n = (*env)->GetArrayLength(env, jsonBytes);
+    if (n < 0 || (size_t)n > CS_MAX_EOL_CAP / 4u) return NULL;
+    size_t cap = (size_t)n * 4u + 1024u;
+    jbyte *ptr = (*env)->GetByteArrayElements(env, jsonBytes, NULL);
+    uint8_t *out = (uint8_t *)malloc(cap);
+    if (ptr == NULL || out == NULL) {
+        if (ptr != NULL) (*env)->ReleaseByteArrayElements(env, jsonBytes, ptr, JNI_ABORT);
+        free(out);
+        return NULL;
+    }
+    blood_thread_enter();
+    int32_t written = cscode_format_json((const uint8_t *)ptr, (size_t)n, out, cap);
+    blood_thread_leave();
+    (*env)->ReleaseByteArrayElements(env, jsonBytes, ptr, JNI_ABORT);
+    jbyteArray res = (written >= 0) ? bytes_copy_of(env, out, written) : NULL;
+    free(out);
+    return res;
+#else
+    (void)env;
+    (void)jsonBytes;
+    return NULL;
+#endif
+}
+
 JNIEXPORT jint JNICALL
 Java_dev_cscode_core_NativeEditorCoreDriver_nativeAtomicWrite(
     JNIEnv *env, jobject thiz, jbyteArray pathUtf8, jbyteArray content, jboolean durable

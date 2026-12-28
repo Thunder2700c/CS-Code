@@ -57,6 +57,7 @@ fun SettingsScreen(
     onPickWallpaper: () -> Unit,
     onClearWallpaper: () -> Unit,
     onSetFontSize: (Int) -> Unit,
+    onSetFontFamily: (String) -> Unit,
     onSetTabSize: (Int) -> Unit,
     onSetInsertSpaces: (Boolean) -> Unit,
     onSetWordWrap: (Boolean) -> Unit,
@@ -184,19 +185,35 @@ fun SettingsScreen(
 
         item(key = "hdr_2", contentType = "heading") { SectionTitle("2. Editor") }
         item(key = "font_size", contentType = "row") {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth().liquidGlassCard(palette, tokens).padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column {
-                    Text("Font Size", color = palette.text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Opaque high-contrast code canvas", color = palette.textMuted, fontSize = 10.5.sp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column {
+                        Text("Font Size", color = palette.text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Opaque high-contrast code canvas", color = palette.textMuted, fontSize = 10.5.sp)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        ChoicePill("-", active = false) { onSetFontSize(prefs.fontSizeSp - 1) }
+                        Text("${prefs.fontSizeSp}", color = palette.text, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                        ChoicePill("+", active = false) { onSetFontSize(prefs.fontSizeSp + 1) }
+                    }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ChoicePill("-", active = false) { onSetFontSize(prefs.fontSizeSp - 1) }
-                    Text("${prefs.fontSizeSp}", color = palette.text, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                    ChoicePill("+", active = false) { onSetFontSize(prefs.fontSizeSp + 1) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Font Family", color = palette.textMuted, fontSize = 11.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        ChoicePill("JetBrains Mono", active = prefs.fontFamily == "jetbrains") { onSetFontFamily("jetbrains") }
+                        ChoicePill("System Mono", active = prefs.fontFamily != "jetbrains") { onSetFontFamily("monospace") }
+                    }
                 }
             }
         }
@@ -219,7 +236,7 @@ fun SettingsScreen(
         item(key = "sw_wrap", contentType = "switch") { SwitchRow("Word Wrap", "Soft-wrap long lines", prefs.wordWrap, onSetWordWrap) }
         item(key = "sw_ln", contentType = "switch") { SwitchRow("Show Line Numbers", "Gutter numbering", prefs.showLineNumbers, onSetLineNumbers) }
         item(key = "sw_autosave", contentType = "switch") { SwitchRow("Auto-Save", "Save after 1.2s idle", prefs.autoSave, onSetAutoSave) }
-        item(key = "sw_fmt", contentType = "switch") { SwitchRow("Format on Save", "Ready for M4 WASM formatters", prefs.formatOnSave, onSetFormatOnSave) }
+        item(key = "sw_fmt", contentType = "switch") { SwitchRow("Format on Save", "Prettify valid JSON via cscode-core (.csext in M4)", prefs.formatOnSave, onSetFormatOnSave) }
         item(key = "sw_brk", contentType = "switch") { SwitchRow("Bracket Pair Highlight", "Highlight matched delimiters", prefs.bracketHighlight, onSetBracketHighlight) }
         item(key = "sw_acc", contentType = "switch") { SwitchRow("Accessory Bar", "Floating glass keys above keyboard", prefs.showAccessoryBar, onSetAccessoryBar) }
 

@@ -4,10 +4,9 @@ project(cscode_jni C)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
-# Resolve Blood core header & optional prebuilt arm64-v8a cdylib
 set(CSCODE_CORE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../cscode-core")
 set(CSCODE_CORE_INCLUDE "${CSCODE_CORE_ROOT}/include")
-set(CSCODE_CORE_LIB "${CSCODE_CORE_ROOT}/build/android/${ANDROID_ABI}/libcscode_core.so")
+set(CSCODE_CORE_LIB "${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libcscode_core.so")
 
 add_library(cscode_jni SHARED cscode_jni.c)
 target_include_directories(cscode_jni PRIVATE "${CSCODE_CORE_INCLUDE}")
@@ -22,6 +21,7 @@ target_link_options(cscode_jni PRIVATE
 find_library(log-lib log)
 
 if(EXISTS "${CSCODE_CORE_LIB}")
+    message(STATUS "Linking REAL Blood cscode-core: ${CSCODE_CORE_LIB}")
     add_library(cscode_core SHARED IMPORTED)
     set_target_properties(cscode_core PROPERTIES IMPORTED_LOCATION "${CSCODE_CORE_LIB}")
     target_compile_definitions(cscode_jni PRIVATE CSCODE_HAS_BLOOD_CORE=1)

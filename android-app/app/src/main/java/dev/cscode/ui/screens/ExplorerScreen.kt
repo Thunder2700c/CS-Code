@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cscode.core.ClipboardState
+import dev.cscode.core.ConflictPolicy
 import dev.cscode.core.FileClass
 import dev.cscode.core.WorkspaceEntry
 import dev.cscode.ui.theme.GlassTier
@@ -55,6 +56,7 @@ fun ExplorerScreen(
     entries: List<WorkspaceEntry>,
     selectedIds: Set<String>,
     clipboard: ClipboardState?,
+    pendingConflictNames: List<String>,
     showHidden: Boolean,
     confirmDelete: Boolean,
     onPickFolder: () -> Unit,
@@ -68,6 +70,7 @@ fun ExplorerScreen(
     onCut: () -> Unit,
     onCopy: () -> Unit,
     onPaste: () -> Unit,
+    onResolveConflict: (ConflictPolicy?) -> Unit,
     onCreate: (String, Boolean) -> Unit,
     onRename: (String) -> Unit,
     onDelete: () -> Unit,
@@ -301,6 +304,35 @@ fun ExplorerScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (pendingConflictNames.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { onResolveConflict(null) },
+            title = { Text("Name Conflict (${pendingConflictNames.size})") },
+            text = {
+                Text(
+                    "Already exists: ${pendingConflictNames.take(3).joinToString(", ")}" +
+                        if (pendingConflictNames.size > 3) " ..." else "",
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { onResolveConflict(ConflictPolicy.KEEP_BOTH) }) {
+                        Text("Keep Both", color = palette.secondary)
+                    }
+                    TextButton(onClick = { onResolveConflict(ConflictPolicy.SKIP) }) {
+                        Text("Skip", color = palette.textMuted)
+                    }
+                    TextButton(onClick = { onResolveConflict(ConflictPolicy.OVERWRITE) }) {
+                        Text("Overwrite", color = palette.accent)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { onResolveConflict(null) }) { Text("Cancel") }
             },
         )
     }

@@ -8,12 +8,17 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import dev.cscode.core.ClipboardState
+import dev.cscode.core.ConflictPolicy
+import dev.cscode.core.ConsoleLevel
+import dev.cscode.core.ConsoleLogEntry
 import dev.cscode.core.EditorCoreDriver
 import dev.cscode.core.ExtensionSummary
 import dev.cscode.core.FileClass
 import dev.cscode.core.JsonDiagnostic
 import dev.cscode.core.LineEnding
 import dev.cscode.core.OpenTab
+import dev.cscode.core.SearchMatch
+import dev.cscode.core.SearchPage
 import dev.cscode.core.WorkspaceEntry
 import dev.cscode.data.PreferencesStore
 import dev.cscode.data.UiPreferences
@@ -30,6 +35,10 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Immutable
 data class WorkbenchUiState(
@@ -37,9 +46,18 @@ data class WorkbenchUiState(
     val expandedDirs: Set<String> = emptySet(),
     val selectedIds: Set<String> = emptySet(),
     val clipboard: ClipboardState? = null,
+    val pendingConflictNames: List<String> = emptyList(),
     val openTabs: List<OpenTab> = emptyList(),
     val activeTabUri: String? = null,
     val activeJsonDiag: JsonDiagnostic? = null,
+    val pendingJump: Pair<Int, Int>? = null,
+    val searchQuery: String = "",
+    val searchRegex: Boolean = false,
+    val searchCaseSensitive: Boolean = false,
+    val searchPage: SearchPage? = null,
+    val searchOffset: Int = 0,
+    val isSearching: Boolean = false,
+    val consoleLogs: List<ConsoleLogEntry> = emptyList(),
     val inspectedExtensions: List<ExtensionSummary> = emptyList(),
     val isBusy: Boolean = false,
     val statusMessage: String? = null,
@@ -48,7 +66,7 @@ data class WorkbenchUiState(
 class WorkbenchViewModel(
     private val core: EditorCoreDriver,
     private val prefs: PreferencesStore,
-    private val repo: WorkspaceRepository,
+    val repo: WorkspaceRepository,
 ) : ViewModel() {
 
     val preferences: StateFlow<UiPreferences> = prefs.preferences.stateIn(
@@ -65,7 +83,10 @@ class WorkbenchViewModel(
 
     private var autoSaveJob: Job? = null
     private var jsonCheckJob: Job? = null
+    private var searchJob: Job? = null
+    private var consoleSeq = 0L
     private var sessionRestored = false
+    private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     init {
         viewModelScope.launch {
@@ -84,6 +105,7 @@ class WorkbenchViewModel(
     }
 
     fun clearStatus() = _uiState.update { it.copy(statusMessage = null) }
+    fun clearPendingJump() = _uiState.update { it.copy(pendingJump = null) }
 
     fun setTheme(id: String) = viewModelScope.launch { prefs.setTheme(id) }
     fun setFollowSystem(v: Boolean) = viewModelScope.launch { prefs.setFollowSystem(v) }
@@ -92,6 +114,7 @@ class WorkbenchViewModel(
     fun setAmbientScrim(v: Float) = viewModelScope.launch { prefs.setAmbientScrim(v) }
     fun setWallpaperUri(uri: String?) = viewModelScope.launch { prefs.setWallpaperUri(uri) }
     fun setFontSize(sp: Int) = viewModelScope.launch { prefs.setFontSize(sp) }
+    fun setFontFamily(family: String) = viewModelScope.launch { prefs.setFontFamily(family) }
     fun setTabSize(size: Int) = viewModelScope.launch { prefs.setTabSize(size) }
     fun setInsertSpaces(v: Boolean) = viewModelScope.launch { prefs.setInsertSpaces(v) }
     fun setWordWrap(v: Boolean) = viewModelScope.launch { prefs.setWordWrap(v) }
@@ -206,24 +229,58 @@ class WorkbenchViewModel(
                     isCut = isCut,
                     uris = picked.map { e -> e.uriString },
                     names = picked.map { e -> e.name },
+                    isDirs = picked.map { e -> e.isDirectory },
                 ),
                 statusMessage = "${if (isCut) "Cut" else "Copied"} ${picked.size} item(s)",
             )
         }
     }
 
-    fun pasteClipboard() = viewModelScope.launch {
+    private fun resolvePasteTarget(): String? {
+        val s = _uiState.value
+        val selectedDir = s.selectedIds.singleOrNull()?.let { id ->
+            s.entries.firstOrNull { it.uriString == id && it.isDirectory }?.uriString
+        }
+        return selectedDir ?: preferences.value.activeTreeUri
+    }
+
+    fun requestPasteClipboard() = viewModelScope.launch {
         val clip = _uiState.value.clipboard ?: return@launch
-        val root = preferences.value.activeTreeUri ?: return@launch
-        val pasted = repo.pasteEntries(root, clip.uris, clip.names, move = clip.isCut)
+        val targetDir = resolvePasteTarget() ?: return@launch
+        for (i in clip.uris.indices) {
+            if (repo.isSelfOrDescendant(clip.uris[i], targetDir)) {
+                toast("Blocked: cannot paste '${clip.names.getOrElse(i) { "folder" }}' into itself or a subfolder")
+                return@launch
+            }
+        }
+        val conflicts = repo.findConflicts(targetDir, clip.names)
+        if (conflicts.isNotEmpty()) {
+            _uiState.update { it.copy(pendingConflictNames = conflicts) }
+        } else {
+            executePaste(targetDir, clip, ConflictPolicy.OVERWRITE)
+        }
+    }
+
+    fun resolvePasteConflict(policy: ConflictPolicy?) {
+        _uiState.update { it.copy(pendingConflictNames = emptyList()) }
+        if (policy == null) return
+        val clip = _uiState.value.clipboard ?: return
+        val targetDir = resolvePasteTarget() ?: return
+        viewModelScope.launch { executePaste(targetDir, clip, policy) }
+    }
+
+    private suspend fun executePaste(targetDir: String, clip: ClipboardState, policy: ConflictPolicy) {
+        val res = repo.pasteEntries(targetDir, clip.uris, clip.names, move = clip.isCut, conflictPolicy = policy)
+        val msg = res.blockedReason
+            ?: "Pasted ${res.copiedCount} item(s)" + if (res.skippedCount > 0) " (${res.skippedCount} skipped)" else ""
         _uiState.update {
             it.copy(
-                clipboard = if (clip.isCut) null else clip,
+                clipboard = if (clip.isCut && res.blockedReason == null) null else clip,
                 selectedIds = emptySet(),
-                statusMessage = "Pasted $pasted file(s)",
+                statusMessage = msg,
             )
         }
-        refreshWorkspace(root)
+        refreshWorkspace()
     }
 
     fun createItem(name: String, isDir: Boolean) = viewModelScope.launch {
@@ -268,11 +325,11 @@ class WorkbenchViewModel(
         refreshWorkspace()
     }
 
-    fun openFile(uriString: String, setActive: Boolean = true) = viewModelScope.launch {
+    fun openFile(uriString: String, setActive: Boolean = true, jumpTo: Pair<Int, Int>? = null) = viewModelScope.launch {
         val existing = _uiState.value.openTabs.firstOrNull { it.uriString == uriString }
         if (existing != null) {
             if (setActive) {
-                _uiState.update { it.copy(activeTabUri = uriString) }
+                _uiState.update { it.copy(activeTabUri = uriString, pendingJump = jumpTo) }
                 scheduleJsonCheck(existing)
                 persistSession()
             }
@@ -296,14 +353,28 @@ class WorkbenchViewModel(
             isReadOnlyBinary = binary,
         )
         _uiState.update { s ->
-            val nextTabs = s.openTabs + tab
             s.copy(
-                openTabs = nextTabs,
+                openTabs = s.openTabs + tab,
                 activeTabUri = if (setActive || s.activeTabUri == null) uriString else s.activeTabUri,
+                pendingJump = if (setActive) jumpTo else s.pendingJump,
             )
         }
         if (setActive) scheduleJsonCheck(tab)
         persistSession()
+    }
+
+    fun openSearchMatch(match: SearchMatch) {
+        val rootUri = preferences.value.activeTreeUri ?: return
+        val parsed = Uri.parse(rootUri)
+        if (parsed.scheme == "file") {
+            val target = File(parsed.path ?: return, match.path)
+            openFile(Uri.fromFile(target).toString(), setActive = true, jumpTo = Pair(match.line, match.column))
+        } else {
+            val entry = _uiState.value.entries.firstOrNull { it.name == match.path.substringAfterLast('/') }
+            if (entry != null) {
+                openFile(entry.uriString, setActive = true, jumpTo = Pair(match.line, match.column))
+            }
+        }
     }
 
     fun selectTab(uriString: String) {
@@ -323,10 +394,7 @@ class WorkbenchViewModel(
 
     fun closeOtherTabs(keepUri: String) {
         _uiState.update { s ->
-            s.copy(
-                openTabs = s.openTabs.filter { it.uriString == keepUri },
-                activeTabUri = keepUri,
-            )
+            s.copy(openTabs = s.openTabs.filter { it.uriString == keepUri }, activeTabUri = keepUri)
         }
         persistSession()
     }
@@ -374,11 +442,43 @@ class WorkbenchViewModel(
         }
     }
 
+    fun formatActiveJson() = viewModelScope.launch {
+        val activeUri = _uiState.value.activeTabUri ?: return@launch
+        val tab = _uiState.value.openTabs.firstOrNull { it.uriString == activeUri } ?: return@launch
+        if (tab.languageLabel != "JSON") {
+            toast("Format built-in supports JSON (more formatters in M4 .csext)")
+            return@launch
+        }
+        val formatted = withContext(Dispatchers.Default) {
+            core.formatJson(tab.content.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)
+        }
+        if (formatted != null) {
+            _uiState.update { s ->
+                s.copy(
+                    openTabs = s.openTabs.map { t ->
+                        if (t.uriString == activeUri) t.copy(content = formatted, isModified = true) else t
+                    },
+                    activeJsonDiag = JsonDiagnostic(ok = true),
+                    statusMessage = "Formatted JSON (cscode-core)",
+                )
+            }
+        } else {
+            toast("Cannot format invalid JSON (fix syntax error first)")
+        }
+    }
+
     fun saveActiveTab(durable: Boolean = true) = viewModelScope.launch {
         val activeUri = _uiState.value.activeTabUri ?: return@launch
         val tab = _uiState.value.openTabs.firstOrNull { it.uriString == activeUri } ?: return@launch
         if (tab.isReadOnlyBinary) return@launch
-        var bytes = tab.content.toByteArray(Charsets.UTF_8)
+        var textToWrite = tab.content
+        if (preferences.value.formatOnSave && tab.languageLabel == "JSON") {
+            val formatted = withContext(Dispatchers.Default) {
+                core.formatJson(textToWrite.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)
+            }
+            if (formatted != null) textToWrite = formatted
+        }
+        var bytes = textToWrite.toByteArray(Charsets.UTF_8)
         if (core.isNativeLinked) {
             bytes = core.convertEol(bytes, targetCrlf = tab.lineEnding == LineEnding.CRLF)
         }
@@ -387,13 +487,31 @@ class WorkbenchViewModel(
             _uiState.update { s ->
                 s.copy(
                     openTabs = s.openTabs.map { t ->
-                        if (t.uriString == activeUri) t.copy(isModified = false) else t
+                        if (t.uriString == activeUri) t.copy(content = textToWrite, isModified = false) else t
                     },
                     statusMessage = "Saved ${tab.title}",
                 )
             }
         } else {
             toast("Save failed for ${tab.title}")
+        }
+    }
+
+    fun saveAllTabs() = viewModelScope.launch {
+        val dirty = _uiState.value.openTabs.filter { it.isModified && !it.isReadOnlyBinary }
+        var saved = 0
+        for (tab in dirty) {
+            var bytes = tab.content.toByteArray(Charsets.UTF_8)
+            if (core.isNativeLinked) {
+                bytes = core.convertEol(bytes, targetCrlf = tab.lineEnding == LineEnding.CRLF)
+            }
+            if (repo.writeBytes(tab.uriString, bytes, durable = true)) saved++
+        }
+        _uiState.update { s ->
+            s.copy(
+                openTabs = s.openTabs.map { if (it.isModified && !it.isReadOnlyBinary) it.copy(isModified = false) else it },
+                statusMessage = "Saved $saved file(s)",
+            )
         }
     }
 
@@ -410,6 +528,73 @@ class WorkbenchViewModel(
             )
         }
     }
+
+    fun updateSearchQuery(query: String) = _uiState.update { it.copy(searchQuery = query) }
+    fun toggleSearchRegex() = _uiState.update { it.copy(searchRegex = !it.searchRegex) }
+    fun toggleSearchCase() = _uiState.update { it.copy(searchCaseSensitive = !it.searchCaseSensitive) }
+
+    fun cancelWorkspaceSearch() {
+        searchJob?.cancel()
+        _uiState.update { it.copy(isSearching = false, statusMessage = "Search cancelled") }
+    }
+
+    fun runWorkspaceSearch(offset: Int = 0) {
+        val query = _uiState.value.searchQuery
+        val rootUri = preferences.value.activeTreeUri
+        if (rootUri.isNullOrBlank()) {
+            _uiState.update { it.copy(searchPage = SearchPage(0, emptyList(), "Open a workspace folder first")) }
+            return
+        }
+        if (query.isBlank()) {
+            _uiState.update { it.copy(searchPage = null, searchOffset = 0) }
+            return
+        }
+        val parsed = Uri.parse(rootUri)
+        if (parsed.scheme != "file" || parsed.path.isNullOrBlank()) {
+            _uiState.update {
+                it.copy(
+                    searchPage = SearchPage(
+                        0,
+                        emptyList(),
+                        "SAF content:// trees do not expose POSIX paths to Blood cscode-core directly yet. Open a local folder path for fast workspace search.",
+                    ),
+                )
+            }
+            return
+        }
+        searchJob?.cancel()
+        _uiState.update { it.copy(isSearching = true, searchOffset = offset) }
+        val p = preferences.value
+        val s = _uiState.value
+        searchJob = viewModelScope.launch {
+            val page = withContext(Dispatchers.IO) {
+                core.searchPage(
+                    rootPath = parsed.path!!,
+                    query = query,
+                    offset = offset,
+                    limit = 50,
+                    includeHidden = p.showHiddenFiles,
+                    respectGitignore = p.respectGitignore,
+                    caseSensitive = s.searchCaseSensitive,
+                    isRegex = s.searchRegex,
+                )
+            }
+            _uiState.update { it.copy(searchPage = page, isSearching = false) }
+        }
+    }
+
+    fun addConsoleLog(level: ConsoleLevel, message: String, source: String) {
+        val entry = ConsoleLogEntry(
+            id = ++consoleSeq,
+            level = level,
+            message = message,
+            source = source,
+            timestamp = timeFmt.format(Date()),
+        )
+        _uiState.update { s -> s.copy(consoleLogs = (s.consoleLogs + entry).takeLast(200)) }
+    }
+
+    fun clearConsoleLogs() = _uiState.update { it.copy(consoleLogs = emptyList()) }
 
     fun inspectExtensionUri(uriString: String) = viewModelScope.launch {
         val bytes = repo.readBytes(uriString, maxBytes = 16 * 1024 * 1024)

@@ -1,0 +1,55 @@
+{
+  "name": "Python",
+  "scopeName": "source.python",
+  "fileTypes": [
+    "py"
+  ],
+  "patterns": [
+    {
+      "name": "comment.line.number-sign",
+      "match": "#.*$"
+    },
+    {
+      "name": "string.quoted.double",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "string.quoted.single",
+      "begin": "'",
+      "end": "'",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "constant.numeric",
+      "match": "\\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b"
+    },
+    {
+      "name": "keyword.control.python",
+      "match": "\\b(?:def|class|return|if|elif|else|for|in|while|break|continue|pass|import|from|as|try|except|finally|raise|with|yield|lambda|async|await|and|or|not|is|None|True|False|global|nonlocal)\\b"
+    },
+    {
+      "name": "support.type.python",
+      "match": "\\b(?:self|cls|int|str|float|bool|list|dict|set|tuple|len|range|print)\\b"
+    },
+    {
+      "name": "entity.name.function",
+      "match": "\\b([a-zA-Z_][a-zA-Z0-9_]*)\\s*(?=\\()"
+    },
+    {
+      "name": "keyword.operator",
+      "match": "[+\\-*/%=&|^!<>?:]+"
+    }
+  ]
+}

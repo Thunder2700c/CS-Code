@@ -1,0 +1,37 @@
+{
+  "name": "JSON",
+  "scopeName": "source.json",
+  "fileTypes": [
+    "json",
+    "jsonc"
+  ],
+  "patterns": [
+    {
+      "name": "comment.line.double-slash",
+      "match": "//.*$"
+    },
+    {
+      "name": "support.type.property-name.json",
+      "match": "\"(?:\\\\.|[^\"\\\\])*\"(?=\\s*:)"
+    },
+    {
+      "name": "string.quoted.double",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "constant.language.json",
+      "match": "\\b(?:true|false|null)\\b"
+    },
+    {
+      "name": "constant.numeric",
+      "match": "\\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b"
+    }
+  ]
+}

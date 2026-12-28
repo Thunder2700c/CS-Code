@@ -1,0 +1,51 @@
+{
+  "name": "TOML",
+  "scopeName": "source.toml",
+  "fileTypes": [
+    "toml"
+  ],
+  "patterns": [
+    {
+      "name": "comment.line.number-sign",
+      "match": "#.*$"
+    },
+    {
+      "name": "entity.name.section.toml",
+      "match": "^\\s*\\[\\[?[^\\]]+\\]\\]?"
+    },
+    {
+      "name": "support.type.property-name.toml",
+      "match": "^\\s*[a-zA-Z0-9_.-]+(?=\\s*=)"
+    },
+    {
+      "name": "string.quoted.double",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "string.quoted.single",
+      "begin": "'",
+      "end": "'",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "constant.language.toml",
+      "match": "\\b(?:true|false)\\b"
+    },
+    {
+      "name": "constant.numeric",
+      "match": "\\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b"
+    }
+  ]
+}

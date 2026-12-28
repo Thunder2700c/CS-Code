@@ -1,0 +1,52 @@
+{
+  "name": "INI/CFG",
+  "scopeName": "source.ini",
+  "fileTypes": [
+    "ini",
+    "cfg"
+  ],
+  "patterns": [
+    {
+      "name": "comment.line.ini",
+      "match": "[;#].*$"
+    },
+    {
+      "name": "entity.name.section.ini",
+      "match": "^\\s*\\[[^\\]]+\\]"
+    },
+    {
+      "name": "support.type.property-name.ini",
+      "match": "^\\s*[a-zA-Z0-9_.-]+(?=\\s*[=:])"
+    },
+    {
+      "name": "string.quoted.double",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "string.quoted.single",
+      "begin": "'",
+      "end": "'",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "constant.language.ini",
+      "match": "\\b(?:true|false|yes|no|on|off)\\b"
+    },
+    {
+      "name": "constant.numeric",
+      "match": "\\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b"
+    }
+  ]
+}

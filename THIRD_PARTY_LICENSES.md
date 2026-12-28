@@ -23,5 +23,9 @@ Crimson Studio Code is 100% free and open-source software (zero Google Play Serv
 - **WebAssembly Micro Runtime / WAMR (`WAMR-2.4.6`)** (`wasm-micro-runtime/wasm-micro-runtime`) — **Apache License 2.0 WITH LLVM-exception**
   - Source: https://github.com/wasm-micro-runtime/wasm-micro-runtime
 
-## Typography
-- **JetBrains Mono** — **SIL Open Font License 1.1 (OFL-1.1)** (fallback to system monospace until font asset is bundled).
+## Typography & Bundled Grammars
+- **JetBrains Mono (`v2.304`)** — **SIL Open Font License 1.1 (OFL-1.1)**
+  - Bundled assets: `android-app/app/src/main/assets/fonts/JetBrainsMono-Regular.ttf`, `JetBrainsMono-Bold.ttf`, `OFL.txt`.
+  - Source: https://github.com/JetBrains/JetBrainsMono
+- **CS Code TextMate Grammars (17 files)** — **MIT License**
+  - Original minimal `.tmLanguage.json` grammars authored for Crimson Studio Code under `android-app/app/src/main/assets/textmate/` covering HTML, CSS, JavaScript, JSON, Markdown, Blood, `.mcfunction`, INI/CFG, TOML, XML, YAML, GDScript, Python, C/C++, Rust, GLSL, and Shell.

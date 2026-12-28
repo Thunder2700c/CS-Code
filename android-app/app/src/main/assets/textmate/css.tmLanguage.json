@@ -1,0 +1,60 @@
+{
+  "name": "CSS",
+  "scopeName": "source.css",
+  "fileTypes": [
+    "css"
+  ],
+  "patterns": [
+    {
+      "name": "comment.block",
+      "begin": "/\\*",
+      "end": "\\*/"
+    },
+    {
+      "name": "string.quoted.double",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "string.quoted.single",
+      "begin": "'",
+      "end": "'",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "keyword.control.at-rule.css",
+      "match": "@[a-zA-Z-]+"
+    },
+    {
+      "name": "constant.other.color.css",
+      "match": "#[0-9a-fA-F]{3,8}\\b"
+    },
+    {
+      "name": "constant.numeric.css",
+      "match": "\\b\\d+(?:\\.\\d+)?(?:px|em|rem|%|vh|vw|dp|sp|s|ms|deg)?\\b"
+    },
+    {
+      "name": "support.type.property-name.css",
+      "match": "\\b[a-z-]+(?=\\s*:)"
+    },
+    {
+      "name": "entity.other.attribute-name.css",
+      "match": "[.#][a-zA-Z_-][a-zA-Z0-9_-]*"
+    },
+    {
+      "name": "support.constant.css",
+      "match": "\\b(?:important|auto|none|flex|grid|block|inline|relative|absolute|fixed|sticky)\\b"
+    }
+  ]
+}

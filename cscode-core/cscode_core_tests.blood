@@ -281,6 +281,15 @@ test "cabi buffered exports enforce buffer caps" {
     let tiny_s = tiny.slice_mut(0, 2)
     assert cscode_validate_json(bad.view_of(), mut tiny_s) == CABI_ERR_BUF_TOO_SMALL
 
+    let compact = std.bytes.of_str("{\"a\":1,\"b\":[2,3]}")
+    let fmt_out = out.slice_mut(0, 256)
+    let n_fmt = cscode_format_json(compact.view_of(), mut fmt_out)
+    assert n_fmt > compact.len().to_i32()
+    let fmt_txt = std.text.from_utf8_slice(out.view_of()[0..n_fmt.to_u64()])?
+    assert fmt_txt.contains("\n  \"a\": 1")
+    let bad_s = out.slice_mut(0, 256)
+    assert cscode_format_json(bad.view_of(), mut bad_s) == CABI_ERR_SYNTAX
+
     let o: u64 = 0
     let c: u64 = 0
     let matched = cscode_bracket_match(std.bytes.of_str("{a}").view_of(), 0, mut o, mut c)

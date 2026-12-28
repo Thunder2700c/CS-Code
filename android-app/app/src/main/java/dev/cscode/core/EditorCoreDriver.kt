@@ -8,6 +8,7 @@ interface EditorCoreDriver {
 
     fun classifyPath(path: String): FileClass
     fun validateJson(bytes: ByteArray): JsonDiagnostic
+    fun formatJson(bytes: ByteArray): ByteArray?
     fun atomicWrite(path: String, content: ByteArray, durable: Boolean = false): Boolean
     fun convertEol(content: ByteArray, targetCrlf: Boolean): ByteArray
     fun bracketMatch(content: ByteArray, cursor: Int): BracketMatch?

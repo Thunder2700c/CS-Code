@@ -26,6 +26,7 @@ extern int32_t cscode_atomic_write(const uint8_t *path_utf8_ptr, size_t path_utf
 extern int32_t cscode_bracket_match(const uint8_t *content_ptr, size_t content_len, uint64_t cursor, uint64_t *out_open, uint64_t *out_close);
 extern int32_t cscode_classify_path(const uint8_t *path_utf8_ptr, size_t path_utf8_len);
 extern int32_t cscode_convert_eol(const uint8_t *content_ptr, size_t content_len, int32_t target_crlf, uint8_t *out_buf_ptr, size_t out_buf_len);
+extern int32_t cscode_format_json(const uint8_t *json_bytes_ptr, size_t json_bytes_len, uint8_t *out_buf_ptr, size_t out_buf_len);
 extern int32_t cscode_search_page(const uint8_t *root_utf8_ptr, size_t root_utf8_len, const uint8_t *query_utf8_ptr, size_t query_utf8_len, uint64_t offset, uint64_t limit, int32_t include_hidden, int32_t respect_gitignore, int32_t case_sensitive, int32_t is_regex, uint8_t *out_buf_ptr, size_t out_buf_len);
 extern int32_t cscode_validate_csext_bytes(const uint8_t *zip_bytes_ptr, size_t zip_bytes_len, uint8_t *out_buf_ptr, size_t out_buf_len);
 extern int32_t cscode_validate_csext_file(const uint8_t *path_utf8_ptr, size_t path_utf8_len, uint8_t *out_buf_ptr, size_t out_buf_len);

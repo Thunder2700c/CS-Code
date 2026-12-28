@@ -19,6 +19,28 @@ enum class LineEnding(val label: String) {
     MIXED("MIXED"),
 }
 
+enum class ConsoleLevel(val label: String) {
+    LOG("LOG"),
+    INFO("INFO"),
+    WARN("WARN"),
+    ERROR("ERR"),
+}
+
+enum class ConflictPolicy {
+    OVERWRITE,
+    SKIP,
+    KEEP_BOTH,
+}
+
+@Immutable
+data class ConsoleLogEntry(
+    val id: Long,
+    val level: ConsoleLevel,
+    val message: String,
+    val source: String,
+    val timestamp: String,
+)
+
 @Immutable
 data class JsonDiagnostic(
     val ok: Boolean,
@@ -89,4 +111,21 @@ data class ClipboardState(
     val isCut: Boolean,
     val uris: List<String>,
     val names: List<String>,
+    val isDirs: List<Boolean> = emptyList(),
+)
+
+@Immutable
+data class PasteResult(
+    val copiedCount: Int,
+    val skippedCount: Int,
+    val blockedReason: String? = null,
+)
+
+@Immutable
+data class CommandItem(
+    val id: String,
+    val title: String,
+    val category: String,
+    val subtitle: String = "",
+    val onExecute: () -> Unit,
 )

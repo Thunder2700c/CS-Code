@@ -5,6 +5,7 @@ Package {
         symbols: [
             "cscode_classify_path"
             "cscode_validate_json"
+            "cscode_format_json"
             "cscode_atomic_write"
             "cscode_convert_eol"
             "cscode_bracket_match"

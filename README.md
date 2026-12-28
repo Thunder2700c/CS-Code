@@ -10,12 +10,12 @@ Fast, lightweight, 100% open-source Android code editor replicating the base VS 
 
 ## Project Status
 
-Currently at **Milestone 2 — Cloud Compile Verification** (no releases published yet).
+Currently at **Milestone 3 — Base VS Code Parity & Linked Blood `android-arm64` Core** (no releases published yet).
 
 - **Milestone 0:** Feasibility PoC, Blood `0.0.25` → `wasm32` check, dependency audit, adaptive icon XMLs (`dev.cscode`).
-- **Milestone 1:** `cscode-core` engine (9/9 Blood tests, 0 lint findings), `examples/json-tools-ext/` (`68.6 KiB` `.csext`), Crimson Liquid Glass tokens/spec/preview.
-- **Milestone 2:** `android-app` shell, `sora-editor`, 11-theme registry, Explorer Day-1 file ops, separate `SettingsScreen`, 4-step Onboarding, `cscode_jni.c` bridge, and cloud compile-only CI check.
-- **Milestone 3 (Upcoming):** TextMate grammars, offline sandboxed WebView live preview, Command Palette, live workspace search pane, recursive folder copy/paste.
+- **Milestone 1:** `cscode-core` engine, `examples/json-tools-ext/` (`68 KiB` `.csext`), Crimson Liquid Glass tokens/spec/preview.
+- **Milestone 2:** `android-app` shell, `sora-editor`, 11-theme registry, Explorer, separate `SettingsScreen`, 4-step Onboarding, initial cloud CI verification.
+- **Milestone 3:** Cross-compiled Blood `cscode-core` (`--target android-arm64`, linked JNI mode), 17 MIT TextMate grammars synced to all 11 themes, bundled `JetBrains Mono v2.304` (`OFL-1.1`), sandboxed offline WebView + Markdown preview + JS Console, floating glass Command Palette (`Ctrl+Shift+P`), live workspace search pane, `formatOnSave` / `insertSpaces` / `bracketHighlight` wiring, and recursive folder Copy/Paste with self-into-descendant guard + conflict dialog.
 - **Milestone 4 (Upcoming):** `WAMR-2.4.6` JNI runtime & end-to-end execution of `json-tools-ext.csext`.
 - **Milestone 5 (Upcoming):** Permanent PKCS12 release signing, R8-minified `v0.1.0` GitHub Release, full 16 KiB & license gates.
 

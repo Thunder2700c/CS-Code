@@ -4,12 +4,15 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
+import dev.cscode.core.ConflictPolicy
 import dev.cscode.core.EditorCoreDriver
 import dev.cscode.core.FileClass
 import dev.cscode.core.LineEnding
+import dev.cscode.core.PasteResult
 import dev.cscode.core.WorkspaceEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 
@@ -75,7 +78,7 @@ class WorkspaceRepository(
             } ?: return@withContext ByteArray(0)
 
             stream.use { ins ->
-                val out = java.io.ByteArrayOutputStream()
+                val out = ByteArrayOutputStream()
                 val buf = ByteArray(16 * 1024)
                 var remaining = maxBytes
                 while (remaining > 0) {
@@ -183,24 +186,164 @@ class WorkspaceRepository(
         }.getOrDefault(false)
     }
 
+    /** Returns names in `sourceNames` that already exist inside `targetDirUriString`. */
+    suspend fun findConflicts(targetDirUriString: String, sourceNames: List<String>): List<String> =
+        withContext(Dispatchers.IO) {
+            val existing = listChildren(targetDirUriString, includeHidden = true).map { it.name }.toSet()
+            sourceNames.filter { it in existing }
+        }
+
+    /** Blocks copying/moving a folder into itself or any of its descendants. */
+    fun isSelfOrDescendant(sourceUri: String, targetDirUri: String): Boolean {
+        val src = Uri.parse(sourceUri)
+        val dst = Uri.parse(targetDirUri)
+        if (src.scheme == "file" && dst.scheme == "file") {
+            val sp = runCatching { File(src.path ?: "").canonicalPath }.getOrNull() ?: return false
+            val dp = runCatching { File(dst.path ?: "").canonicalPath }.getOrNull() ?: return false
+            return dp == sp || dp.startsWith("$sp/")
+        }
+        val sd = runCatching { DocumentsContract.getDocumentId(src) }.getOrNull()
+        val dd = runCatching { DocumentsContract.getDocumentId(dst) }.getOrNull()
+        if (sd != null && dd != null) {
+            return dd == sd || dd.startsWith("$sd/")
+        }
+        return targetDirUri == sourceUri || targetDirUri.startsWith("$sourceUri/")
+    }
+
+    /**
+     * Recursive folder + file Copy/Paste supporting both `file://` and SAF `DocumentFile` trees,
+     * self-into-descendant protection, and explicit conflict resolution policy.
+     */
     suspend fun pasteEntries(
         targetDirUriString: String,
         sourceUris: List<String>,
         sourceNames: List<String>,
         move: Boolean,
-    ): Int = withContext(Dispatchers.IO) {
-        var count = 0
+        conflictPolicy: ConflictPolicy,
+    ): PasteResult = withContext(Dispatchers.IO) {
+        var copied = 0
+        var skipped = 0
         for (i in sourceUris.indices) {
-            val src = sourceUris[i]
-            val name = sourceNames.getOrElse(i) { "copied_file" }
-            val created = createEntry(targetDirUriString, name, isDir = false) ?: continue
-            val bytes = readBytes(src)
-            if (writeBytes(created.uriString, bytes, durable = false)) {
-                if (move) deleteEntry(src)
-                count++
+            val srcUri = sourceUris[i]
+            val baseName = sourceNames.getOrElse(i) { resolveDisplayName(srcUri) }
+            if (isSelfOrDescendant(srcUri, targetDirUriString)) {
+                return@withContext PasteResult(
+                    copiedCount = copied,
+                    skippedCount = skipped,
+                    blockedReason = "Cannot paste '$baseName' into itself or a subfolder.",
+                )
+            }
+            val result = copyNodeRecursive(srcUri, targetDirUriString, baseName, conflictPolicy, depth = 0)
+            if (result.first) {
+                copied++
+                if (move) deleteEntry(srcUri)
+            } else if (result.second) {
+                skipped++
             }
         }
-        count
+        PasteResult(copiedCount = copied, skippedCount = skipped)
+    }
+
+    private suspend fun copyNodeRecursive(
+        srcUriString: String,
+        destDirUriString: String,
+        targetName: String,
+        policy: ConflictPolicy,
+        depth: Int,
+    ): Pair<Boolean, Boolean> {
+        if (depth > 16) return Pair(false, true)
+        val srcUri = Uri.parse(srcUriString)
+        val isDir = isDirectory(srcUri)
+        val existing = findChildByName(destDirUriString, targetName)
+        val finalName = if (existing != null) {
+            when (policy) {
+                ConflictPolicy.SKIP -> return Pair(false, true)
+                ConflictPolicy.KEEP_BOTH -> uniqueName(destDirUriString, targetName)
+                ConflictPolicy.OVERWRITE -> {
+                    if (!isDir && !existing.isDirectory) {
+                        val bytes = readBytes(srcUriString)
+                        return Pair(writeBytes(existing.uriString, bytes, durable = false), false)
+                    }
+                    targetName
+                }
+            }
+        } else targetName
+
+        if (isDir) {
+            val dstDir = findChildByName(destDirUriString, finalName)
+                ?: createEntry(destDirUriString, finalName, isDir = true)
+                ?: return Pair(false, false)
+            val children = listChildren(srcUriString, includeHidden = true, depth = depth + 1)
+            for (child in children) {
+                copyNodeRecursive(child.uriString, dstDir.uriString, child.name, policy, depth + 1)
+            }
+            return Pair(true, false)
+        } else {
+            val dstFile = findChildByName(destDirUriString, finalName)
+                ?: createEntry(destDirUriString, finalName, isDir = false)
+                ?: return Pair(false, false)
+            val bytes = readBytes(srcUriString)
+            return Pair(writeBytes(dstFile.uriString, bytes, durable = false), false)
+        }
+    }
+
+    private suspend fun findChildByName(dirUriString: String, name: String): WorkspaceEntry? =
+        listChildren(dirUriString, includeHidden = true).firstOrNull { it.name == name }
+
+    private suspend fun uniqueName(dirUriString: String, baseName: String): String {
+        val existing = listChildren(dirUriString, includeHidden = true).map { it.name }.toSet()
+        val dot = baseName.lastIndexOf('.')
+        val stem = if (dot > 0) baseName.substring(0, dot) else baseName
+        val ext = if (dot > 0) baseName.substring(dot) else ""
+        var n = 1
+        while (n < 500) {
+            val candidate = "$stem ($n)$ext"
+            if (candidate !in existing) return candidate
+            n++
+        }
+        return "${stem}_copy$ext"
+    }
+
+    private fun isDirectory(uri: Uri): Boolean {
+        if (uri.scheme == "file") {
+            return File(uri.path ?: return false).isDirectory
+        }
+        return DocumentFile.fromTreeUri(context, uri)?.isDirectory == true ||
+            DocumentFile.fromSingleUri(context, uri)?.isDirectory == true
+    }
+
+    /**
+     * Resolves a relative path safely inside a `file://` workspace root (rejects `../` & abs paths)
+     * for the sandboxed offline WebView preview handler.
+     */
+    fun resolveWorkspaceFile(rootUriString: String, rawRelativePath: String): File? {
+        val rootUri = Uri.parse(rootUriString)
+        if (rootUri.scheme != "file") return null
+        val rootDir = File(rootUri.path ?: return null).canonicalFile
+        val clean = rawRelativePath.trimStart('/')
+        if (clean.isEmpty() || clean.contains('\u0000') || clean.contains('\\')) return null
+        val parts = clean.split('/')
+        if (parts.any { it == ".." || it == "." }) return null
+        val candidate = File(rootDir, clean).canonicalFile
+        if (candidate.path != rootDir.path && !candidate.path.startsWith(rootDir.path + File.separator)) {
+            return null
+        }
+        return candidate.takeIf { it.exists() && it.isFile }
+    }
+
+    /** Resolves a relative path safely inside a SAF `content://` workspace tree for WebView preview. */
+    fun resolveWorkspaceDocument(rootUriString: String, rawRelativePath: String): DocumentFile? {
+        val rootUri = Uri.parse(rootUriString)
+        if (rootUri.scheme == "file") return null
+        val clean = rawRelativePath.trimStart('/')
+        if (clean.isEmpty() || clean.contains('\u0000') || clean.contains('\\')) return null
+        val parts = clean.split('/')
+        if (parts.any { it == ".." || it == "." }) return null
+        var cur: DocumentFile = DocumentFile.fromTreeUri(context, rootUri) ?: return null
+        for (seg in parts) {
+            cur = cur.findFile(seg) ?: return null
+        }
+        return cur.takeIf { it.isFile }
     }
 
     fun resolveDisplayName(uriString: String): String {

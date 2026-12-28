@@ -1,0 +1,44 @@
+{
+  "name": "MCFunction",
+  "scopeName": "source.mcfunction",
+  "fileTypes": [
+    "mcfunction"
+  ],
+  "patterns": [
+    {
+      "name": "comment.line.number-sign",
+      "match": "#.*$"
+    },
+    {
+      "name": "string.quoted.double",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "constant.numeric",
+      "match": "\\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b"
+    },
+    {
+      "name": "keyword.control.mcfunction",
+      "match": "\\b(?:execute|as|at|run|if|unless|positioned|rotated|facing|in|summon|tp|teleport|give|setblock|fill|clone|scoreboard|tag|data|say|tellraw|title|playsound|effect|particle|function|schedule|gamemode|kill|clear|loot|item|attribute|return)\\b"
+    },
+    {
+      "name": "variable.language.mcfunction",
+      "match": "@[parsen]\\b"
+    },
+    {
+      "name": "constant.other.resource.mcfunction",
+      "match": "\\b(?:minecraft:)?[a-z0-9_]+:[a-z0-9_./]+\\b"
+    },
+    {
+      "name": "constant.numeric.coord.mcfunction",
+      "match": "[~^][+-]?\\d*(?:\\.\\d+)?"
+    }
+  ]
+}

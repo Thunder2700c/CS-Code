@@ -46,6 +46,7 @@ fun FloatingGlassTopBar(
     subtitle: String,
     activeRoute: CSRoute,
     onNavigate: (CSRoute) -> Unit,
+    onOpenPalette: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalCSPalette.current
@@ -89,6 +90,12 @@ fun FloatingGlassTopBar(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        TopPillButton(
+            label = "Cmd",
+            active = false,
+            onClick = onOpenPalette,
+        )
+        Spacer(Modifier.width(4.dp))
         TopPillButton(
             label = "Ext",
             active = activeRoute == CSRoute.EXTENSIONS,
