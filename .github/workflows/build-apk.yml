@@ -84,14 +84,20 @@ jobs:
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
 
-      - name: FOSS dependency audit
+      - name: FOSS dependency audit (build files & resolved classpath)
         run: |
           set -euo pipefail
-          if grep -riE "play-services|firebase|admob|crashlytics|com\.google\.android\.gms" android-app/; then
-            echo "ERROR: Forbidden proprietary dependency detected!"
+          if grep -riE "play-services|firebase|admob|crashlytics|com\.google\.android\.gms" \
+            android-app/gradle/libs.versions.toml \
+            android-app/build.gradle.kts \
+            android-app/settings.gradle.kts \
+            android-app/app/build.gradle.kts \
+            android-app/app/src/main/AndroidManifest.xml \
+            android-app/app/src/main/cpp/CMakeLists.txt; then
+            echo "ERROR: Forbidden proprietary dependency detected in build config!"
             exit 1
           fi
-          echo "OK: zero proprietary/Play Services dependencies in android-app/"
+          echo "OK: zero proprietary/Play Services dependencies in build files"
 
       - name: Compile Kotlin & assembleDebug (verification only — not released)
         working-directory: android-app
@@ -101,6 +107,12 @@ jobs:
           set -euo pipefail
           echo "JNI mode: STUB (CSCODE_HAS_BLOOD_CORE=0) for M2 compile check"
           gradle --no-daemon --stacktrace :app:compileDebugKotlin :app:assembleDebug
+          DEPS=$(gradle --no-daemon -q :app:dependencies --configuration debugRuntimeClasspath)
+          if echo "$DEPS" | grep -iE "play-services|firebase|admob|crashlytics|com\.google\.android\.gms"; then
+            echo "ERROR: Forbidden transitive dependency detected!"
+            exit 1
+          fi
+          echo "OK: zero forbidden transitive dependencies in debugRuntimeClasspath"
 
       - name: Inspect debug APK size & verify 16 KiB ELF alignment on .so libs
         env:
