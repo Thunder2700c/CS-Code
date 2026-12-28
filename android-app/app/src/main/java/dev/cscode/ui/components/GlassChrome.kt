@@ -144,6 +144,7 @@ private fun TopPillButton(
 
 @Composable
 fun GlassAccessoryBar(
+    isModified: Boolean,
     onInsert: (String) -> Unit,
     onArrow: (String) -> Unit,
     onUndo: () -> Unit,
@@ -154,8 +155,7 @@ fun GlassAccessoryBar(
     val palette = LocalCSPalette.current
     val tokens = LocalGlassTokens.current
     val hazeState = LocalHazeState.current
-    val keys = listOf(
-        "Tab" to "\t",
+    val middleSymbols = listOf(
         "{ }" to "{}",
         "( )" to "()",
         "[ ]" to "[]",
@@ -167,6 +167,8 @@ fun GlassAccessoryBar(
         "< >" to "<>",
         "/" to "/",
         "\\" to "\\",
+        "Up" to "__UP__",
+        "Dn" to "__DOWN__",
     )
 
     Row(
@@ -174,21 +176,38 @@ fun GlassAccessoryBar(
             .fillMaxWidth()
             .height(42.dp)
             .liquidGlass(GlassTier.THIN, hazeState, palette, tokens, cornerRadius = 999.dp)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        keys.forEach { (label, payload) ->
-            AccessoryChip(label = label, isAccent = false) { onInsert(payload) }
+        // Pinned left: Tab + Left/Right cursor nudge (never buried!)
+        AccessoryChip(label = "Tab", isAccent = false) { onInsert("\t") }
+        AccessoryChip(label = "<", isAccent = false) { onArrow("LEFT") }
+        AccessoryChip(label = ">", isAccent = false) { onArrow("RIGHT") }
+
+        // Scrollable middle: brackets & punctuation
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            middleSymbols.forEach { (label, payload) ->
+                AccessoryChip(label = label, isAccent = false) {
+                    when (payload) {
+                        "__UP__" -> onArrow("UP")
+                        "__DOWN__" -> onArrow("DOWN")
+                        else -> onInsert(payload)
+                    }
+                }
+            }
         }
-        AccessoryChip(label = "<-", isAccent = false) { onArrow("LEFT") }
-        AccessoryChip(label = "->", isAccent = false) { onArrow("RIGHT") }
-        AccessoryChip(label = "Up", isAccent = false) { onArrow("UP") }
-        AccessoryChip(label = "Dn", isAccent = false) { onArrow("DOWN") }
+
+        // Pinned right: Undo, Redo, Save (always reachable in one thumb tap!)
         AccessoryChip(label = "Undo", isAccent = false, onClick = onUndo)
         AccessoryChip(label = "Redo", isAccent = false, onClick = onRedo)
-        AccessoryChip(label = "Save", isAccent = true, onClick = onSave)
+        AccessoryChip(label = "Save", isAccent = isModified, onClick = onSave)
     }
 }
 

@@ -3,8 +3,10 @@ package dev.cscode
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,12 +28,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import dev.cscode.core.CommandItem
 import dev.cscode.core.FileClass
+import dev.cscode.data.ShareHelper
+import dev.cscode.data.StandardStorageProvider
 import dev.cscode.ui.WorkbenchViewModel
 import dev.cscode.ui.components.AmbientBackdrop
 import dev.cscode.ui.components.CSRoute
@@ -56,10 +62,15 @@ import kotlinx.coroutines.delay
 class MainActivity : ComponentActivity() {
     private val viewModel: WorkbenchViewModel by viewModels {
         val app = application as CSCodeApp
-        WorkbenchViewModel.Factory(app.coreDriver, app.prefsStore, app.workspaceRepo, app.extensionManager)
+        WorkbenchViewModel.Factory(app, app.coreDriver, app.prefsStore, app.workspaceRepo, app.extensionManager)
     }
 
     private var paletteOpenCallback: (() -> Unit)? = null
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshStorageStatus()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -71,14 +82,65 @@ class MainActivity : ComponentActivity() {
             val uiState by viewModel.uiState.collectAsState()
             val systemDark = isSystemInDarkTheme()
             val palette = ThemeRegistry.resolve(prefs.themeId, prefs.followSystem, systemDark)
+            val keyboard = LocalSoftwareKeyboardController.current
+            val focusManager = LocalFocusManager.current
 
             var route by remember { mutableStateOf(CSRoute.EDITOR) }
             var paletteVisible by remember { mutableStateOf(false) }
             var panelRequest by remember { mutableStateOf<Pair<PanelTab, Long>?>(null) }
             var findTrigger by remember { mutableLongStateOf(0L) }
             var jumpTrigger by remember { mutableLongStateOf(0L) }
+            var saveDialogTrigger by remember { mutableLongStateOf(0L) }
+            var newProjectTrigger by remember { mutableLongStateOf(0L) }
+            var showFullPreview by remember { mutableStateOf(false) }
+            var panelExpanded by remember { mutableStateOf(false) }
+            var lastBackMs by remember { mutableLongStateOf(0L) }
 
-            paletteOpenCallback = { paletteVisible = !paletteVisible }
+            paletteOpenCallback = {
+                if (paletteVisible) {
+                    focusManager.clearFocus(force = true)
+                    keyboard?.hide()
+                }
+                paletteVisible = !paletteVisible
+            }
+
+            // Android 16 predictive-back friendly BackHandler priority stack!
+            // (Dialogs handle their own Back dismissal before this runs.)
+            BackHandler(enabled = prefs.onboardingCompleted) {
+                when {
+                    paletteVisible -> {
+                        focusManager.clearFocus(force = true)
+                        keyboard?.hide()
+                        paletteVisible = false
+                    }
+                    route == CSRoute.EDITOR && showFullPreview -> {
+                        showFullPreview = false
+                    }
+                    route == CSRoute.EDITOR && panelExpanded -> {
+                        panelExpanded = false
+                    }
+                    route == CSRoute.EXPLORER && uiState.multiSelectMode -> {
+                        viewModel.clearSelection()
+                    }
+                    route == CSRoute.EXPLORER && viewModel.navigateExplorerUp() -> {
+                        // Navigated UP one parent directory inside Explorer
+                    }
+                    route != CSRoute.EDITOR -> {
+                        focusManager.clearFocus(force = true)
+                        keyboard?.hide()
+                        route = CSRoute.EDITOR
+                    }
+                    else -> {
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastBackMs <= 2_000L) {
+                            finish()
+                        } else {
+                            lastBackMs = now
+                            viewModel.showToast("Press back again to exit CS Code")
+                        }
+                    }
+                }
+            }
 
             val treePicker = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocumentTree(),
@@ -119,7 +181,20 @@ class MainActivity : ComponentActivity() {
                 prefs.wasmExecutionEnabled,
             ) {
                 buildList {
-                    add(CommandItem("act_save", "Save Active File", "Editor") { viewModel.saveActiveTab(durable = true) })
+                    add(CommandItem("act_new_untitled", "New File (Untitled)", "File") {
+                        viewModel.createUntitledTab()
+                        showFullPreview = false
+                        route = CSRoute.EDITOR
+                    })
+                    add(CommandItem("act_new_project", "New Project...", "File") {
+                        route = CSRoute.EXPLORER
+                        newProjectTrigger = System.nanoTime()
+                    })
+                    add(CommandItem("act_save", "Save Active File", "Editor") {
+                        if (!viewModel.saveActiveTab(durable = true)) {
+                            saveDialogTrigger = System.nanoTime()
+                        }
+                    })
                     add(CommandItem("act_save_all", "Save All Modified Files", "Editor") { viewModel.saveAllTabs() })
                     add(CommandItem("act_fmt_json", "Format / Prettify JSON (cscode-core)", "JSON") { viewModel.formatActiveJson() })
                     add(CommandItem("act_find", "Find & Replace in File", "Editor") { route = CSRoute.EDITOR; findTrigger = System.nanoTime() })
@@ -132,10 +207,10 @@ class MainActivity : ComponentActivity() {
                     }
 
                     add(CommandItem("view_explorer", "Open Explorer", "View") { route = CSRoute.EXPLORER })
-                    add(CommandItem("view_problems", "Show Problems Panel", "Panel") { route = CSRoute.EDITOR; panelRequest = PanelTab.PROBLEMS to System.nanoTime() })
-                    add(CommandItem("view_search", "Search in Workspace", "Panel") { route = CSRoute.EDITOR; panelRequest = PanelTab.SEARCH to System.nanoTime() })
-                    add(CommandItem("view_console", "Show JS Console", "Panel") { route = CSRoute.EDITOR; panelRequest = PanelTab.CONSOLE to System.nanoTime() })
-                    add(CommandItem("view_preview", "Open Offline Live Preview", "Panel") { route = CSRoute.EDITOR; panelRequest = PanelTab.PREVIEW to System.nanoTime() })
+                    add(CommandItem("view_problems", "Show Problems Panel", "Panel") { route = CSRoute.EDITOR; showFullPreview = false; panelRequest = PanelTab.PROBLEMS to System.nanoTime() })
+                    add(CommandItem("view_search", "Search in Workspace", "Panel") { route = CSRoute.EDITOR; showFullPreview = false; panelRequest = PanelTab.SEARCH to System.nanoTime() })
+                    add(CommandItem("view_console", "Show JS Console", "Panel") { route = CSRoute.EDITOR; showFullPreview = false; panelRequest = PanelTab.CONSOLE to System.nanoTime() })
+                    add(CommandItem("view_preview", "Open Offline Live Preview", "Panel") { route = CSRoute.EDITOR; showFullPreview = true })
                     add(CommandItem("view_ext", "Manage Extensions (.csext)", "Ext") { route = CSRoute.EXTENSIONS })
                     add(CommandItem("view_settings", "Open Settings", "Prefs") { route = CSRoute.SETTINGS })
 
@@ -149,6 +224,7 @@ class MainActivity : ComponentActivity() {
                                 subtitle = entry.uriString.substringAfterLast("%2F").takeLast(48),
                             ) {
                                 viewModel.openFile(entry.uriString)
+                                showFullPreview = false
                                 route = if (entry.fileClass == FileClass.EXTENSION_PKG) CSRoute.EXTENSIONS else CSRoute.EDITOR
                             },
                         )
@@ -232,13 +308,13 @@ class MainActivity : ComponentActivity() {
                         ) {
                             val title = when (route) {
                                 CSRoute.EDITOR -> uiState.openTabs.firstOrNull { it.uriString == uiState.activeTabUri }?.title ?: "CS Code"
-                                CSRoute.EXPLORER -> "Explorer"
+                                CSRoute.EXPLORER -> uiState.breadcrumbs.lastOrNull()?.first ?: "Explorer"
                                 CSRoute.EXTENSIONS -> "Extensions"
                                 CSRoute.SETTINGS -> "Settings"
                             }
                             val subtitle = when (route) {
-                                CSRoute.EDITOR -> if (prefs.activeTreeUri == null) "dev.cscode · Local" else "dev.cscode · Workspace"
-                                CSRoute.EXPLORER -> "${uiState.entries.size} visible items"
+                                CSRoute.EDITOR -> prefs.activeTreeUri?.let { viewModel.repo.folderDisplayName(it) } ?: "No folder open"
+                                CSRoute.EXPLORER -> "${uiState.entries.size} item(s)"
                                 CSRoute.EXTENSIONS -> if (viewModel.isWamrAvailable) "WAMR-2.4.6 sandbox" else ".csext validator"
                                 CSRoute.SETTINGS -> "Crimson Liquid Glass"
                             }
@@ -246,7 +322,11 @@ class MainActivity : ComponentActivity() {
                                 title = title,
                                 subtitle = subtitle,
                                 activeRoute = route,
-                                onNavigate = { route = it },
+                                onNavigate = {
+                                    focusManager.clearFocus(force = true)
+                                    keyboard?.hide()
+                                    route = it
+                                },
                                 onOpenPalette = { paletteVisible = true },
                             )
 
@@ -256,6 +336,9 @@ class MainActivity : ComponentActivity() {
                                         tabs = uiState.openTabs,
                                         activeTabUri = uiState.activeTabUri,
                                         workspaceRootUri = prefs.activeTreeUri,
+                                        workspaceQuickFiles = uiState.workspaceQuickFiles,
+                                        recentWorkspaces = prefs.recentWorkspaces,
+                                        indexHtmlUri = uiState.indexHtmlUri,
                                         repo = viewModel.repo,
                                         jsonDiag = uiState.activeJsonDiag,
                                         pendingJump = uiState.pendingJump,
@@ -272,14 +355,40 @@ class MainActivity : ComponentActivity() {
                                         externalPanelRequest = panelRequest,
                                         externalFindTrigger = findTrigger,
                                         externalJumpTrigger = jumpTrigger,
+                                        externalSaveDialogTrigger = saveDialogTrigger,
+                                        showFullPreview = showFullPreview,
+                                        panelExpanded = panelExpanded,
+                                        onSetShowFullPreview = { showFullPreview = it },
+                                        onSetPanelExpanded = { panelExpanded = it },
                                         onSelectTab = viewModel::selectTab,
                                         onCloseTab = viewModel::closeTab,
                                         onCloseOthers = viewModel::closeOtherTabs,
                                         onCloseSaved = viewModel::closeSavedTabs,
+                                        onNewUntitled = {
+                                            viewModel.createUntitledTab()
+                                            showFullPreview = false
+                                        },
+                                        onNewProjectClick = {
+                                            route = CSRoute.EXPLORER
+                                            newProjectTrigger = System.nanoTime()
+                                        },
+                                        onOpenWorkspaceUri = { viewModel.openWorkspaceFolder(it) },
+                                        onOpenQuickFile = { uri ->
+                                            viewModel.openFile(uri, setActive = true)
+                                        },
                                         onContentChanged = viewModel::onActiveContentChanged,
                                         onCursorChanged = viewModel::onCursorChanged,
                                         onFormatJson = viewModel::formatActiveJson,
-                                        onSave = { viewModel.saveActiveTab(durable = true) },
+                                        onSave = {
+                                            if (!viewModel.saveActiveTab(durable = true)) {
+                                                saveDialogTrigger = System.nanoTime()
+                                            }
+                                        },
+                                        onSaveUntitled = { tabUri, relPath ->
+                                            viewModel.saveUntitledTab(tabUri, relPath, durable = true)
+                                        },
+                                        onSetUntitledLanguage = viewModel::setUntitledLanguage,
+                                        onPickSafForSave = { treePicker.launch(null) },
                                         onToggleEol = viewModel::toggleActiveLineEnding,
                                         onOpenExplorer = { route = CSRoute.EXPLORER },
                                         onSearchQueryChange = viewModel::updateSearchQuery,
@@ -289,6 +398,7 @@ class MainActivity : ComponentActivity() {
                                         onCancelSearch = viewModel::cancelWorkspaceSearch,
                                         onOpenSearchMatch = { match ->
                                             viewModel.openSearchMatch(match)
+                                            showFullPreview = false
                                             route = CSRoute.EDITOR
                                         },
                                         onConsoleLog = viewModel::addConsoleLog,
@@ -296,30 +406,72 @@ class MainActivity : ComponentActivity() {
                                     )
                                     CSRoute.EXPLORER -> ExplorerScreen(
                                         activeTreeUri = prefs.activeTreeUri,
+                                        explorerCurrentUri = uiState.explorerCurrentUri,
+                                        breadcrumbs = uiState.breadcrumbs,
                                         entries = uiState.entries,
+                                        myProjects = uiState.myProjects,
+                                        recentWorkspaces = prefs.recentWorkspaces,
+                                        hasAllFilesAccess = uiState.hasAllFilesAccess,
+                                        isAppPrivateRoot = uiState.isAppPrivateRoot,
+                                        defaultProjectsRootPath = uiState.defaultProjectsRootPath,
+                                        multiSelectMode = uiState.multiSelectMode,
                                         selectedIds = uiState.selectedIds,
                                         clipboard = uiState.clipboard,
                                         pendingConflictNames = uiState.pendingConflictNames,
                                         showHidden = prefs.showHiddenFiles,
                                         confirmDelete = prefs.confirmDelete,
-                                        onPickFolder = { treePicker.launch(null) },
+                                        externalNewProjectTrigger = newProjectTrigger,
+                                        onPickSafFolder = { treePicker.launch(null) },
+                                        onOpenWorkspaceUri = { viewModel.openWorkspaceFolder(it) },
+                                        onCloseWorkspace = viewModel::closeWorkspace,
+                                        onCreateProject = { name, tpl ->
+                                            viewModel.createNewProject(name, tpl, openStarter = true)
+                                            if (tpl != dev.cscode.core.ProjectTemplate.BLANK) {
+                                                showFullPreview = false
+                                                route = CSRoute.EDITOR
+                                            }
+                                        },
+                                        onTogglePinRecent = viewModel::togglePinRecent,
+                                        onRemoveRecent = viewModel::removeRecent,
+                                        onGrantAllFilesAccess = {
+                                            StandardStorageProvider.openAllFilesAccessSettings(this@MainActivity)
+                                        },
                                         onToggleHidden = viewModel::toggleShowHidden,
-                                        onCollapseAll = viewModel::collapseAllDirs,
+                                        onNavigateUp = { viewModel.navigateExplorerUp() },
+                                        onNavigateToBreadcrumb = viewModel::navigateToBreadcrumb,
+                                        onNavigateIntoDir = viewModel::navigateIntoDir,
                                         onRefresh = { viewModel.refreshWorkspace() },
-                                        onToggleExpandDir = viewModel::toggleExpandDir,
                                         onOpenFile = { entry ->
                                             viewModel.openFile(entry.uriString)
+                                            showFullPreview = false
                                             route = if (entry.fileClass == FileClass.EXTENSION_PKG) CSRoute.EXTENSIONS else CSRoute.EDITOR
                                         },
+                                        onLivePreviewFile = { entry ->
+                                            viewModel.openFile(entry.uriString, setActive = true)
+                                            showFullPreview = true
+                                            route = CSRoute.EDITOR
+                                        },
+                                        onShareFile = { entry ->
+                                            ShareHelper.openWithOrShare(this@MainActivity, entry.uriString, entry.name)
+                                                .onFailure { viewModel.showToast("Share failed: ${it.message}") }
+                                        },
+                                        onDuplicateEntry = viewModel::duplicateEntry,
+                                        onSetMultiSelect = viewModel::setMultiSelectMode,
                                         onToggleSelect = viewModel::toggleSelect,
                                         onClearSelection = viewModel::clearSelection,
-                                        onCut = { viewModel.setClipboard(isCut = true) },
-                                        onCopy = { viewModel.setClipboard(isCut = false) },
+                                        onCut = { targets -> viewModel.setClipboard(isCut = true, explicitTargets = targets) },
+                                        onCopy = { targets -> viewModel.setClipboard(isCut = false, explicitTargets = targets) },
                                         onPaste = viewModel::requestPasteClipboard,
                                         onResolveConflict = viewModel::resolvePasteConflict,
-                                        onCreate = viewModel::createItem,
-                                        onRename = viewModel::renameSelected,
-                                        onDelete = viewModel::deleteSelected,
+                                        onCreate = { rawPath, isDir, openAfter ->
+                                            viewModel.createItem(rawPath, isDir, openAfter)
+                                            if (!isDir && openAfter) {
+                                                showFullPreview = false
+                                                route = CSRoute.EDITOR
+                                            }
+                                        },
+                                        onRename = viewModel::renameEntry,
+                                        onDelete = viewModel::deleteEntries,
                                     )
                                     CSRoute.EXTENSIONS -> ExtensionsScreen(
                                         installed = uiState.installedExtensions,
@@ -347,6 +499,11 @@ class MainActivity : ComponentActivity() {
                                     )
                                     CSRoute.SETTINGS -> SettingsScreen(
                                         prefs = prefs,
+                                        hasAllFilesAccess = uiState.hasAllFilesAccess,
+                                        defaultProjectsRootPath = uiState.defaultProjectsRootPath,
+                                        onGrantAllFilesAccess = {
+                                            StandardStorageProvider.openAllFilesAccessSettings(this@MainActivity)
+                                        },
                                         onSetTheme = viewModel::setTheme,
                                         onSetFollowSystem = viewModel::setFollowSystem,
                                         onSetGlass = viewModel::setGlassIntensity,

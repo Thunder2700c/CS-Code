@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,6 +36,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,13 +59,25 @@ fun CommandPaletteOverlay(
     val palette = LocalCSPalette.current
     val tokens = LocalGlassTokens.current
     val hazeState = LocalHazeState.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     var query by remember { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
+
+    val closeAndHideKeyboard = {
+        focusManager.clearFocus(force = true)
+        keyboard?.hide()
+        onDismiss()
+    }
 
     LaunchedEffect(visible) {
         if (visible) {
             query = ""
             runCatching { focusRequester.requestFocus() }
+            keyboard?.show()
+        } else {
+            focusManager.clearFocus(force = true)
+            keyboard?.hide()
         }
     }
 
@@ -90,9 +106,11 @@ fun CommandPaletteOverlay(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = onDismiss,
+                    onClick = closeAndHideKeyboard,
                 )
-                .padding(horizontal = 16.dp, vertical = 64.dp),
+                .systemBarsPadding()
+                .imePadding()
+                .padding(horizontal = 14.dp, vertical = 18.dp),
             contentAlignment = Alignment.TopCenter,
         ) {
             AnimatedVisibility(
@@ -103,7 +121,7 @@ fun CommandPaletteOverlay(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 440.dp)
+                        .heightIn(max = 360.dp)
                         .liquidGlass(GlassTier.ELEVATED, hazeState, palette, tokens, cornerRadius = 24.dp)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -117,7 +135,7 @@ fun CommandPaletteOverlay(
                         value = query,
                         onValueChange = { query = it },
                         singleLine = true,
-                        placeholder = { Text("Command, file, theme, or glass preset...", fontSize = 12.sp) },
+                        placeholder = { Text("Command, file, project, theme...", fontSize = 12.sp) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(focusRequester),
@@ -143,7 +161,7 @@ fun CommandPaletteOverlay(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable {
-                                            onDismiss()
+                                            closeAndHideKeyboard()
                                             cmd.onExecute()
                                         }
                                         .padding(horizontal = 10.dp, vertical = 9.dp),

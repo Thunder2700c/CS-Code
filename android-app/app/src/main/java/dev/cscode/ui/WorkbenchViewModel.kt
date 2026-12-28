@@ -19,12 +19,15 @@ import dev.cscode.core.InstalledExtension
 import dev.cscode.core.JsonDiagnostic
 import dev.cscode.core.LineEnding
 import dev.cscode.core.OpenTab
+import dev.cscode.core.ProjectTemplate
+import dev.cscode.core.RecentWorkspace
 import dev.cscode.core.SearchMatch
 import dev.cscode.core.SearchPage
 import dev.cscode.core.WamrRuntimeBridge
 import dev.cscode.core.WorkspaceEntry
 import dev.cscode.data.ExtensionManager
 import dev.cscode.data.PreferencesStore
+import dev.cscode.data.StandardStorageProvider
 import dev.cscode.data.UiPreferences
 import dev.cscode.data.WorkspaceRepository
 import dev.cscode.ui.theme.GlassIntensity
@@ -47,7 +50,15 @@ import java.util.Locale
 @Immutable
 data class WorkbenchUiState(
     val entries: List<WorkspaceEntry> = emptyList(),
-    val expandedDirs: Set<String> = emptySet(),
+    val explorerCurrentUri: String? = null,
+    val breadcrumbs: List<Pair<String, String>> = emptyList(),
+    val indexHtmlUri: String? = null,
+    val workspaceQuickFiles: List<WorkspaceEntry> = emptyList(),
+    val myProjects: List<WorkspaceEntry> = emptyList(),
+    val hasAllFilesAccess: Boolean = false,
+    val isAppPrivateRoot: Boolean = true,
+    val defaultProjectsRootPath: String = "",
+    val multiSelectMode: Boolean = false,
     val selectedIds: Set<String> = emptySet(),
     val clipboard: ClipboardState? = null,
     val pendingConflictNames: List<String> = emptyList(),
@@ -70,6 +81,7 @@ data class WorkbenchUiState(
 )
 
 class WorkbenchViewModel(
+    private val appContext: Context,
     private val core: EditorCoreDriver,
     private val prefs: PreferencesStore,
     val repo: WorkspaceRepository,
@@ -98,10 +110,12 @@ class WorkbenchViewModel(
     private var jsonCheckJob: Job? = null
     private var searchJob: Job? = null
     private var consoleSeq = 0L
+    private var untitledSeq = 1
     private var sessionRestored = false
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     init {
+        refreshStorageStatus()
         viewModelScope.launch {
             val installed = extManager.loadInstalled()
             _uiState.update { it.copy(installedExtensions = installed) }
@@ -110,14 +124,48 @@ class WorkbenchViewModel(
             prefs.preferences.collect { p ->
                 if (!sessionRestored) {
                     sessionRestored = true
-                    if (!p.activeTreeUri.isNullOrBlank()) {
-                        refreshWorkspace(p.activeTreeUri, p.showHiddenFiles)
+                    val initialRoot = if (!p.activeTreeUri.isNullOrBlank()) {
+                        p.activeTreeUri
+                    } else {
+                        val defDir = StandardStorageProvider.defaultProjectsRoot(appContext)
+                        val defUri = Uri.fromFile(defDir).toString()
+                        prefs.setActiveTree(defUri)
+                        defUri
                     }
+                    openWorkspaceFolder(initialRoot, recordRecent = !p.activeTreeUri.isNullOrBlank())
                     if (p.lastOpenTabUris.isNotEmpty()) {
-                        p.lastOpenTabUris.forEach { uri -> openFile(uri, setActive = uri == p.lastActiveTabUri) }
+                        p.lastOpenTabUris
+                            .filterNot { it.startsWith("untitled://") }
+                            .forEach { uri -> openFile(uri, setActive = uri == p.lastActiveTabUri) }
                     }
                 }
             }
+        }
+    }
+
+    fun refreshStorageStatus() {
+        val granted = StandardStorageProvider.hasAllFilesAccess()
+        val rootFile = StandardStorageProvider.defaultProjectsRoot(appContext)
+        val projects = StandardStorageProvider.listProjects(appContext).map { f ->
+            WorkspaceEntry(
+                id = f.toURI().toString(),
+                name = f.name,
+                uriString = Uri.fromFile(f).toString(),
+                isDirectory = true,
+                sizeBytes = 0L,
+                isHidden = false,
+                fileClass = FileClass.TEXT,
+                childCount = f.listFiles()?.count { !it.name.startsWith(".") } ?: 0,
+            )
+        }
+        val active = preferences.value.activeTreeUri
+        _uiState.update {
+            it.copy(
+                hasAllFilesAccess = granted,
+                defaultProjectsRootPath = rootFile.absolutePath,
+                isAppPrivateRoot = StandardStorageProvider.isUsingAppPrivateRoot(appContext, active),
+                myProjects = projects,
+            )
         }
     }
 
@@ -143,6 +191,9 @@ class WorkbenchViewModel(
     fun setShowAccessoryBar(v: Boolean) = viewModelScope.launch { prefs.setShowAccessoryBar(v) }
     fun setRespectGitignore(v: Boolean) = viewModelScope.launch { prefs.setRespectGitignore(v) }
     fun setConfirmDelete(v: Boolean) = viewModelScope.launch { prefs.setConfirmDelete(v) }
+    fun setWasmLimits(memMb: Int, fuelM: Int) = viewModelScope.launch { prefs.setWasmLimits(memMb, fuelM) }
+    fun setOnboardingCompleted(v: Boolean) = viewModelScope.launch { prefs.setOnboardingCompleted(v) }
+
     fun setWasmEnabled(v: Boolean) = viewModelScope.launch {
         prefs.setWasmEnabled(v)
         if (!v) {
@@ -150,13 +201,11 @@ class WorkbenchViewModel(
             toast("WASM extensions disabled (cached instances evicted)")
         }
     }
-    fun setWasmLimits(memMb: Int, fuelM: Int) = viewModelScope.launch { prefs.setWasmLimits(memMb, fuelM) }
-    fun setOnboardingCompleted(v: Boolean) = viewModelScope.launch { prefs.setOnboardingCompleted(v) }
 
     fun toggleShowHidden() = viewModelScope.launch {
         val next = !preferences.value.showHiddenFiles
         prefs.setShowHiddenFiles(next)
-        preferences.value.activeTreeUri?.let { refreshWorkspace(it, next) }
+        refreshExplorer(includeHidden = next)
     }
 
     fun onTreePicked(context: Context, uri: Uri) = viewModelScope.launch {
@@ -166,13 +215,72 @@ class WorkbenchViewModel(
         }
         val uriStr = uri.toString()
         prefs.addPersistedTree(uriStr)
-        refreshWorkspace(uriStr, preferences.value.showHiddenFiles)
+        openWorkspaceFolder(uriStr, recordRecent = true)
         toast("Workspace opened")
     }
 
-    fun switchActiveTree(uriStr: String) = viewModelScope.launch {
+    fun openWorkspaceFolder(uriStr: String, recordRecent: Boolean = true) = viewModelScope.launch {
         prefs.setActiveTree(uriStr)
-        refreshWorkspace(uriStr, preferences.value.showHiddenFiles)
+        val parsed = Uri.parse(uriStr)
+        if (recordRecent) {
+            prefs.upsertRecentWorkspace(
+                RecentWorkspace(
+                    uriString = uriStr,
+                    displayName = repo.folderDisplayName(uriStr),
+                    isPosix = parsed.scheme == "file",
+                ),
+            )
+        }
+        _uiState.update {
+            it.copy(
+                explorerCurrentUri = uriStr,
+                selectedIds = emptySet(),
+                multiSelectMode = false,
+                isAppPrivateRoot = StandardStorageProvider.isUsingAppPrivateRoot(appContext, uriStr),
+            )
+        }
+        refreshExplorer(rootUri = uriStr, currentUri = uriStr)
+        refreshStorageStatus()
+    }
+
+    fun closeWorkspace() = viewModelScope.launch {
+        prefs.setActiveTree(null)
+        _uiState.update {
+            it.copy(
+                entries = emptyList(),
+                explorerCurrentUri = null,
+                breadcrumbs = emptyList(),
+                indexHtmlUri = null,
+                workspaceQuickFiles = emptyList(),
+                selectedIds = emptySet(),
+                multiSelectMode = false,
+                statusMessage = "Folder closed",
+            )
+        }
+    }
+
+    fun createNewProject(name: String, template: ProjectTemplate, openStarter: Boolean = true) = viewModelScope.launch {
+        val (dir, starter, err) = withContext(Dispatchers.IO) {
+            StandardStorageProvider.createProject(appContext, name, template)
+        }
+        if (dir == null) {
+            toast(err ?: "Could not create project")
+            return@launch
+        }
+        val projUri = Uri.fromFile(dir).toString()
+        openWorkspaceFolder(projUri, recordRecent = true)
+        refreshStorageStatus()
+        if (openStarter && starter != null) {
+            openFile(Uri.fromFile(starter).toString(), setActive = true)
+        }
+        toast("Created project ${dir.name}")
+    }
+
+    fun togglePinRecent(uriStr: String) = viewModelScope.launch { prefs.togglePinRecent(uriStr) }
+    fun removeRecent(uriStr: String) = viewModelScope.launch { prefs.removeRecent(uriStr) }
+
+    fun switchActiveTree(uriStr: String) {
+        openWorkspaceFolder(uriStr, recordRecent = true)
     }
 
     fun revokeTree(context: Context, uriStr: String) = viewModelScope.launch {
@@ -183,9 +291,9 @@ class WorkbenchViewModel(
         prefs.removePersistedTree(uriStr)
         val next = preferences.value.activeTreeUri
         if (next == null) {
-            _uiState.update { it.copy(entries = emptyList(), expandedDirs = emptySet(), selectedIds = emptySet()) }
+            closeWorkspace()
         } else {
-            refreshWorkspace(next, preferences.value.showHiddenFiles)
+            openWorkspaceFolder(next, recordRecent = false)
         }
         toast("Folder permission revoked")
     }
@@ -193,58 +301,106 @@ class WorkbenchViewModel(
     fun refreshWorkspace(
         rootUri: String? = preferences.value.activeTreeUri,
         includeHidden: Boolean = preferences.value.showHiddenFiles,
+    ) = refreshExplorer(rootUri = rootUri, currentUri = _uiState.value.explorerCurrentUri ?: rootUri, includeHidden = includeHidden)
+
+    fun refreshExplorer(
+        rootUri: String? = preferences.value.activeTreeUri,
+        currentUri: String? = _uiState.value.explorerCurrentUri ?: preferences.value.activeTreeUri,
+        includeHidden: Boolean = preferences.value.showHiddenFiles,
     ) = viewModelScope.launch {
-        if (rootUri.isNullOrBlank()) return@launch
-        _uiState.update { it.copy(isBusy = true) }
-        val flattened = buildTree(rootUri, includeHidden, _uiState.value.expandedDirs, depth = 0)
-        _uiState.update { it.copy(entries = flattened, isBusy = false) }
-    }
-
-    private suspend fun buildTree(
-        parentUri: String,
-        includeHidden: Boolean,
-        expanded: Set<String>,
-        depth: Int,
-    ): List<WorkspaceEntry> {
-        if (depth > 8) return emptyList()
-        val children = repo.listChildren(parentUri, includeHidden, depth)
-        val out = mutableListOf<WorkspaceEntry>()
-        for (entry in children) {
-            out += entry
-            if (entry.isDirectory && entry.uriString in expanded) {
-                out += buildTree(entry.uriString, includeHidden, expanded, depth + 1)
-            }
+        if (rootUri.isNullOrBlank()) {
+            _uiState.update { it.copy(entries = emptyList(), breadcrumbs = emptyList(), indexHtmlUri = null, workspaceQuickFiles = emptyList()) }
+            return@launch
         }
-        return out
+        val targetDir = if (!currentUri.isNullOrBlank()) currentUri else rootUri
+        _uiState.update { it.copy(isBusy = true) }
+        val list = repo.listChildren(targetDir, includeHidden, depth = 0)
+        val rootChildren = if (targetDir == rootUri) list else repo.listChildren(rootUri, includeHidden = false, depth = 0)
+        val idxHtml = repo.findIndexHtmlUri(rootUri)
+        val crumbs = buildBreadcrumbs(rootUri, targetDir)
+        _uiState.update {
+            it.copy(
+                entries = list,
+                explorerCurrentUri = targetDir,
+                breadcrumbs = crumbs,
+                indexHtmlUri = idxHtml,
+                workspaceQuickFiles = rootChildren.filterNot { e -> e.isDirectory }.take(6),
+                isAppPrivateRoot = StandardStorageProvider.isUsingAppPrivateRoot(appContext, rootUri),
+                isBusy = false,
+            )
+        }
     }
 
-    fun toggleExpandDir(entry: WorkspaceEntry) {
+    private fun buildBreadcrumbs(rootUri: String, currentUri: String): List<Pair<String, String>> {
+        val rootName = repo.folderDisplayName(rootUri)
+        val result = mutableListOf(rootName to rootUri)
+        val rel = repo.relativePathInWorkspace(rootUri, currentUri) ?: return result
+        if (rel.isBlank()) return result
+        val rootParsed = Uri.parse(rootUri)
+        if (rootParsed.scheme == "file") {
+            var curFile = File(rootParsed.path ?: return result)
+            for (seg in rel.split('/').filter { it.isNotEmpty() }) {
+                curFile = File(curFile, seg)
+                result += seg to Uri.fromFile(curFile).toString()
+            }
+        } else {
+            val parts = rel.split('/').filter { it.isNotEmpty() }
+            // Walk SAF parent chain back to root for exact breadcrumb URIs
+            val chain = mutableListOf<Pair<String, String>>()
+            var cursor: String? = currentUri
+            var idx = parts.lastIndex
+            while (cursor != null && cursor != rootUri && idx >= 0) {
+                chain += parts[idx] to cursor
+                cursor = repo.parentFolderUri(rootUri, cursor)
+                idx--
+            }
+            result += chain.reversed()
+        }
+        return result
+    }
+
+    /** CrimsonFS-style folder navigation: single-tap navigates INTO the folder. */
+    fun navigateIntoDir(entry: WorkspaceEntry) {
         if (!entry.isDirectory) return
-        val next = _uiState.value.expandedDirs.toMutableSet()
-        if (!next.add(entry.uriString)) next.remove(entry.uriString)
-        _uiState.update { it.copy(expandedDirs = next) }
-        refreshWorkspace()
+        val root = preferences.value.activeTreeUri ?: entry.uriString
+        _uiState.update { it.copy(selectedIds = emptySet(), multiSelectMode = false) }
+        refreshExplorer(rootUri = root, currentUri = entry.uriString)
     }
 
-    fun collapseAllDirs() {
-        _uiState.update { it.copy(expandedDirs = emptySet()) }
-        refreshWorkspace()
-        toast("Collapsed all folders")
+    /** Returns true if navigated UP one folder; false if already at workspace root. */
+    fun navigateExplorerUp(): Boolean {
+        val root = preferences.value.activeTreeUri ?: return false
+        val cur = _uiState.value.explorerCurrentUri ?: return false
+        if (cur == root) return false
+        val parent = repo.parentFolderUri(root, cur) ?: return false
+        _uiState.update { it.copy(selectedIds = emptySet(), multiSelectMode = false) }
+        refreshExplorer(rootUri = root, currentUri = parent)
+        return true
+    }
+
+    fun navigateToBreadcrumb(uriString: String) {
+        val root = preferences.value.activeTreeUri ?: return
+        _uiState.update { it.copy(selectedIds = emptySet(), multiSelectMode = false) }
+        refreshExplorer(rootUri = root, currentUri = uriString)
+    }
+
+    fun setMultiSelectMode(enabled: Boolean) {
+        _uiState.update { it.copy(multiSelectMode = enabled, selectedIds = if (enabled) it.selectedIds else emptySet()) }
     }
 
     fun toggleSelect(uriString: String) {
         _uiState.update { s ->
             val set = s.selectedIds.toMutableSet()
             if (!set.add(uriString)) set.remove(uriString)
-            s.copy(selectedIds = set)
+            s.copy(selectedIds = set, multiSelectMode = set.isNotEmpty() || s.multiSelectMode)
         }
     }
 
-    fun clearSelection() = _uiState.update { it.copy(selectedIds = emptySet()) }
+    fun clearSelection() = _uiState.update { it.copy(selectedIds = emptySet(), multiSelectMode = false) }
 
-    fun setClipboard(isCut: Boolean) {
+    fun setClipboard(isCut: Boolean, explicitTargets: List<WorkspaceEntry>? = null) {
         val s = _uiState.value
-        val picked = s.entries.filter { it.uriString in s.selectedIds }
+        val picked = explicitTargets ?: s.entries.filter { it.uriString in s.selectedIds }
         if (picked.isEmpty()) return
         _uiState.update {
             it.copy(
@@ -254,18 +410,15 @@ class WorkbenchViewModel(
                     names = picked.map { e -> e.name },
                     isDirs = picked.map { e -> e.isDirectory },
                 ),
+                selectedIds = emptySet(),
+                multiSelectMode = false,
                 statusMessage = "${if (isCut) "Cut" else "Copied"} ${picked.size} item(s)",
             )
         }
     }
 
-    private fun resolvePasteTarget(): String? {
-        val s = _uiState.value
-        val selectedDir = s.selectedIds.singleOrNull()?.let { id ->
-            s.entries.firstOrNull { it.uriString == id && it.isDirectory }?.uriString
-        }
-        return selectedDir ?: preferences.value.activeTreeUri
-    }
+    private fun resolvePasteTarget(): String? =
+        _uiState.value.explorerCurrentUri ?: preferences.value.activeTreeUri
 
     fun requestPasteClipboard() = viewModelScope.launch {
         val clip = _uiState.value.clipboard ?: return@launch
@@ -300,52 +453,130 @@ class WorkbenchViewModel(
             it.copy(
                 clipboard = if (clip.isCut && res.blockedReason == null) null else clip,
                 selectedIds = emptySet(),
+                multiSelectMode = false,
                 statusMessage = msg,
             )
         }
-        refreshWorkspace()
+        refreshExplorer()
     }
 
-    fun createItem(name: String, isDir: Boolean) = viewModelScope.launch {
-        val root = preferences.value.activeTreeUri ?: return@launch
-        val created = repo.createEntry(root, name, isDir)
+    /** Creates file/folder inside the CURRENTLY OPEN Explorer folder (supports `pages/sub.html`). */
+    fun createItem(rawPath: String, isDir: Boolean, openAfter: Boolean = true) = viewModelScope.launch {
+        val parentDir = _uiState.value.explorerCurrentUri
+            ?: preferences.value.activeTreeUri
+            ?: Uri.fromFile(StandardStorageProvider.defaultProjectsRoot(appContext)).toString()
+        val created = repo.createEntry(parentDir, rawPath, isDir)
         if (created != null) {
-            refreshWorkspace(root)
+            refreshExplorer()
             toast("Created ${created.name}")
-            if (!isDir) openFile(created.uriString)
+            if (!isDir && openAfter) openFile(created.uriString, setActive = true)
         } else {
-            toast("Could not create '$name'")
+            toast("Could not create '$rawPath'")
         }
     }
 
-    fun renameSelected(newName: String) = viewModelScope.launch {
-        val uri = _uiState.value.selectedIds.firstOrNull() ?: return@launch
-        val ok = repo.renameEntry(uri, newName)
+    fun duplicateEntry(entry: WorkspaceEntry) = viewModelScope.launch {
+        val parent = _uiState.value.explorerCurrentUri ?: preferences.value.activeTreeUri ?: return@launch
+        val dup = repo.duplicateEntry(entry.uriString, parent)
+        if (dup != null) {
+            refreshExplorer()
+            toast("Duplicated as ${dup.name}")
+        } else {
+            toast("Duplicate failed for ${entry.name}")
+        }
+    }
+
+    fun renameEntry(uriString: String, newName: String) = viewModelScope.launch {
+        val ok = repo.renameEntry(uriString, newName)
         if (ok) {
-            _uiState.update { it.copy(selectedIds = emptySet()) }
-            refreshWorkspace()
+            _uiState.update { it.copy(selectedIds = emptySet(), multiSelectMode = false) }
+            refreshExplorer()
             toast("Renamed to $newName")
         } else {
             toast("Rename failed")
         }
     }
 
-    fun deleteSelected() = viewModelScope.launch {
-        val targets = _uiState.value.selectedIds.toList()
+    fun deleteEntries(uris: List<String>) = viewModelScope.launch {
         var deleted = 0
-        for (u in targets) {
+        for (u in uris) {
             if (repo.deleteEntry(u)) deleted++
         }
         _uiState.update { s ->
             s.copy(
                 selectedIds = emptySet(),
-                openTabs = s.openTabs.filterNot { it.uriString in targets },
-                activeTabUri = if (s.activeTabUri in targets) null else s.activeTabUri,
+                multiSelectMode = false,
+                openTabs = s.openTabs.filterNot { it.uriString in uris },
+                activeTabUri = if (s.activeTabUri in uris) null else s.activeTabUri,
                 statusMessage = "Deleted $deleted item(s)",
             )
         }
         persistSession()
-        refreshWorkspace()
+        refreshExplorer()
+    }
+
+    fun createUntitledTab(languageLabel: String = "TEXT"): OpenTab {
+        val n = untitledSeq++
+        val tab = OpenTab(
+            uriString = "untitled://Untitled-$n",
+            title = "Untitled-$n",
+            languageLabel = languageLabel,
+            content = "",
+            isModified = false,
+            lineEnding = preferences.value.defaultLineEnding,
+            isUntitled = true,
+        )
+        _uiState.update { s ->
+            s.copy(openTabs = s.openTabs + tab, activeTabUri = tab.uriString)
+        }
+        scheduleJsonCheck(tab)
+        return tab
+    }
+
+    fun setUntitledLanguage(uriString: String, languageLabel: String) {
+        _uiState.update { s ->
+            s.copy(
+                openTabs = s.openTabs.map { t ->
+                    if (t.uriString == uriString && t.isUntitled) t.copy(languageLabel = languageLabel) else t
+                },
+            )
+        }
+        _uiState.value.openTabs.firstOrNull { it.uriString == uriString }?.let { scheduleJsonCheck(it) }
+    }
+
+    fun saveUntitledTab(tabUri: String, rawRelativePath: String, durable: Boolean = true) = viewModelScope.launch {
+        val tab = _uiState.value.openTabs.firstOrNull { it.uriString == tabUri && it.isUntitled } ?: return@launch
+        val targetRoot = _uiState.value.explorerCurrentUri
+            ?: preferences.value.activeTreeUri
+            ?: Uri.fromFile(StandardStorageProvider.defaultProjectsRoot(appContext)).toString()
+        val created = repo.createEntry(targetRoot, rawRelativePath, isDir = false)
+        if (created == null) {
+            toast("Invalid path '$rawRelativePath'")
+            return@launch
+        }
+        val bytes = tab.content.toByteArray(Charsets.UTF_8)
+        val finalBytes = if (core.isNativeLinked) core.convertEol(bytes, tab.lineEnding == LineEnding.CRLF) else bytes
+        if (!repo.writeBytes(created.uriString, finalBytes, durable = durable)) {
+            toast("Failed saving ${created.name}")
+            return@launch
+        }
+        val updatedTab = tab.copy(
+            uriString = created.uriString,
+            title = created.name,
+            languageLabel = repo.languageLabelFor(created.name),
+            isModified = false,
+            isUntitled = false,
+        )
+        _uiState.update { s ->
+            s.copy(
+                openTabs = s.openTabs.map { if (it.uriString == tabUri) updatedTab else it },
+                activeTabUri = if (s.activeTabUri == tabUri) created.uriString else s.activeTabUri,
+                statusMessage = "Saved ${created.name}",
+            )
+        }
+        scheduleJsonCheck(updatedTab)
+        persistSession()
+        refreshExplorer()
     }
 
     fun openFile(uriString: String, setActive: Boolean = true, jumpTo: Pair<Int, Int>? = null) = viewModelScope.launch {
@@ -374,6 +605,7 @@ class WorkbenchViewModel(
             isModified = false,
             lineEnding = if (binary) LineEnding.LF else repo.detectLineEnding(bytes),
             isReadOnlyBinary = binary,
+            isUntitled = false,
         )
         _uiState.update { s ->
             s.copy(
@@ -428,7 +660,7 @@ class WorkbenchViewModel(
 
     fun closeSavedTabs() {
         _uiState.update { s ->
-            val next = s.openTabs.filter { it.isModified }
+            val next = s.openTabs.filter { it.isModified || it.isUntitled }
             val nextActive = if (next.any { it.uriString == s.activeTabUri }) s.activeTabUri else next.lastOrNull()?.uriString
             s.copy(openTabs = next, activeTabUri = nextActive)
         }
@@ -448,7 +680,7 @@ class WorkbenchViewModel(
         }
         updatedTab?.let { tab ->
             scheduleJsonCheck(tab)
-            if (preferences.value.autoSave) {
+            if (preferences.value.autoSave && !tab.isUntitled) {
                 autoSaveJob?.cancel()
                 autoSaveJob = viewModelScope.launch {
                     delay(1_200L)
@@ -473,7 +705,7 @@ class WorkbenchViewModel(
         val activeUri = _uiState.value.activeTabUri ?: return@launch
         val tab = _uiState.value.openTabs.firstOrNull { it.uriString == activeUri } ?: return@launch
         if (tab.languageLabel != "JSON") {
-            toast("Format built-in supports JSON (more formatters in M4 .csext)")
+            toast("Built-in format supports JSON (use .csext for more)")
             return@launch
         }
         val formatted = withContext(Dispatchers.Default) {
@@ -494,61 +726,64 @@ class WorkbenchViewModel(
         }
     }
 
-    fun saveActiveTab(durable: Boolean = true) = viewModelScope.launch {
-        val activeUri = _uiState.value.activeTabUri ?: return@launch
-        val tab = _uiState.value.openTabs.firstOrNull { it.uriString == activeUri } ?: return@launch
-        if (tab.isReadOnlyBinary) return@launch
-        var textToWrite = tab.content
-        if (preferences.value.formatOnSave) {
-            val p = preferences.value
-            val extFmt = if (p.wasmExecutionEnabled) {
-                extManager.findFormatterForFile(_uiState.value.installedExtensions, tab.title)
-            } else null
-            if (extFmt != null && extFmt.second.handler.isNotBlank()) {
-                val res = extManager.executeDocHandler(
-                    ext = extFmt.first,
-                    handlerName = extFmt.second.handler,
-                    inputUtf8 = textToWrite.toByteArray(Charsets.UTF_8),
-                    wasmEnabled = p.wasmExecutionEnabled,
-                    memoryCapMb = p.wasmMemoryCapMb,
-                    fuelMillions = p.wasmFuelMillions,
-                )
-                if (res.ok && res.output.isNotEmpty()) {
-                    textToWrite = res.output
-                } else if (tab.languageLabel == "JSON") {
-                    val formatted = withContext(Dispatchers.Default) {
-                        core.formatJson(textToWrite.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)
+    /** Returns false if active tab is Untitled and caller should open Save dialog. */
+    fun saveActiveTab(durable: Boolean = true): Boolean {
+        val activeUri = _uiState.value.activeTabUri ?: return true
+        val tab = _uiState.value.openTabs.firstOrNull { it.uriString == activeUri } ?: return true
+        if (tab.isUntitled) return false
+        if (tab.isReadOnlyBinary) return true
+        viewModelScope.launch {
+            var textToWrite = tab.content
+            if (preferences.value.formatOnSave) {
+                val p = preferences.value
+                val extFmt = if (p.wasmExecutionEnabled) {
+                    extManager.findFormatterForFile(_uiState.value.installedExtensions, tab.title)
+                } else null
+                if (extFmt != null && extFmt.second.handler.isNotBlank()) {
+                    val res = extManager.executeDocHandler(
+                        ext = extFmt.first,
+                        handlerName = extFmt.second.handler,
+                        inputUtf8 = textToWrite.toByteArray(Charsets.UTF_8),
+                        wasmEnabled = p.wasmExecutionEnabled,
+                        memoryCapMb = p.wasmMemoryCapMb,
+                        fuelMillions = p.wasmFuelMillions,
+                    )
+                    if (res.ok && res.output.isNotEmpty()) {
+                        textToWrite = res.output
+                    } else if (tab.languageLabel == "JSON") {
+                        core.formatJson(textToWrite.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)?.let {
+                            textToWrite = it
+                        }
                     }
-                    if (formatted != null) textToWrite = formatted
+                } else if (tab.languageLabel == "JSON") {
+                    core.formatJson(textToWrite.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)?.let {
+                        textToWrite = it
+                    }
                 }
-            } else if (tab.languageLabel == "JSON") {
-                val formatted = withContext(Dispatchers.Default) {
-                    core.formatJson(textToWrite.toByteArray(Charsets.UTF_8))?.toString(Charsets.UTF_8)
+            }
+            var bytes = textToWrite.toByteArray(Charsets.UTF_8)
+            if (core.isNativeLinked) {
+                bytes = core.convertEol(bytes, targetCrlf = tab.lineEnding == LineEnding.CRLF)
+            }
+            val ok = repo.writeBytes(activeUri, bytes, durable = durable)
+            if (ok) {
+                _uiState.update { s ->
+                    s.copy(
+                        openTabs = s.openTabs.map { t ->
+                            if (t.uriString == activeUri) t.copy(content = textToWrite, isModified = false) else t
+                        },
+                        statusMessage = "Saved ${tab.title}",
+                    )
                 }
-                if (formatted != null) textToWrite = formatted
+            } else {
+                toast("Save failed for ${tab.title}")
             }
         }
-        var bytes = textToWrite.toByteArray(Charsets.UTF_8)
-        if (core.isNativeLinked) {
-            bytes = core.convertEol(bytes, targetCrlf = tab.lineEnding == LineEnding.CRLF)
-        }
-        val ok = repo.writeBytes(activeUri, bytes, durable = durable)
-        if (ok) {
-            _uiState.update { s ->
-                s.copy(
-                    openTabs = s.openTabs.map { t ->
-                        if (t.uriString == activeUri) t.copy(content = textToWrite, isModified = false) else t
-                    },
-                    statusMessage = "Saved ${tab.title}",
-                )
-            }
-        } else {
-            toast("Save failed for ${tab.title}")
-        }
+        return true
     }
 
     fun saveAllTabs() = viewModelScope.launch {
-        val dirty = _uiState.value.openTabs.filter { it.isModified && !it.isReadOnlyBinary }
+        val dirty = _uiState.value.openTabs.filter { it.isModified && !it.isReadOnlyBinary && !it.isUntitled }
         var saved = 0
         for (tab in dirty) {
             var bytes = tab.content.toByteArray(Charsets.UTF_8)
@@ -559,7 +794,7 @@ class WorkbenchViewModel(
         }
         _uiState.update { s ->
             s.copy(
-                openTabs = s.openTabs.map { if (it.isModified && !it.isReadOnlyBinary) it.copy(isModified = false) else it },
+                openTabs = s.openTabs.map { if (it.isModified && !it.isReadOnlyBinary && !it.isUntitled) it.copy(isModified = false) else it },
                 statusMessage = "Saved $saved file(s)",
             )
         }
@@ -820,12 +1055,16 @@ class WorkbenchViewModel(
 
     private fun persistSession() = viewModelScope.launch {
         val s = _uiState.value
-        prefs.saveSession(s.openTabs.map { it.uriString }, s.activeTabUri)
+        val realTabs = s.openTabs.filterNot { it.isUntitled }.map { it.uriString }
+        val activeReal = s.activeTabUri?.takeUnless { it.startsWith("untitled://") }
+        prefs.saveSession(realTabs, activeReal)
     }
 
+    fun showToast(msg: String) = toast(msg)
     private fun toast(msg: String) = _uiState.update { it.copy(statusMessage = msg) }
 
     class Factory(
+        private val appContext: Context,
         private val core: EditorCoreDriver,
         private val prefs: PreferencesStore,
         private val repo: WorkspaceRepository,
@@ -833,6 +1072,6 @@ class WorkbenchViewModel(
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            WorkbenchViewModel(core, prefs, repo, extManager) as T
+            WorkbenchViewModel(appContext.applicationContext, core, prefs, repo, extManager) as T
     }
 }

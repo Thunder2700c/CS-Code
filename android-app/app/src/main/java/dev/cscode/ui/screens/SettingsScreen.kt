@@ -49,6 +49,9 @@ import dev.cscode.ui.theme.liquidGlassCard
 @Composable
 fun SettingsScreen(
     prefs: UiPreferences,
+    hasAllFilesAccess: Boolean,
+    defaultProjectsRootPath: String,
+    onGrantAllFilesAccess: () -> Unit,
     onSetTheme: (String) -> Unit,
     onSetFollowSystem: (Boolean) -> Unit,
     onSetGlass: (GlassIntensity) -> Unit,
@@ -241,6 +244,31 @@ fun SettingsScreen(
         item(key = "sw_acc", contentType = "switch") { SwitchRow("Accessory Bar", "Floating glass keys above keyboard", prefs.showAccessoryBar, onSetAccessoryBar) }
 
         item(key = "hdr_3", contentType = "heading") { SectionTitle("3. Workspace & Files") }
+        item(key = "all_files_access", contentType = "row") {
+            Row(
+                modifier = Modifier.fillMaxWidth().liquidGlassCard(palette, tokens).padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = "All Files Access (Direct POSIX)",
+                        color = palette.text,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = if (hasAllFilesAccess) "Granted · $defaultProjectsRootPath" else "Optional · Using app-private fallback",
+                        color = if (hasAllFilesAccess) palette.success else palette.textMuted,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                ChoicePill(if (hasAllFilesAccess) "Manage" else "Grant", active = !hasAllFilesAccess, onClick = onGrantAllFilesAccess)
+            }
+        }
         item(key = "sw_hid", contentType = "switch") { SwitchRow("Show Hidden Files", "Include dotfiles in Explorer", prefs.showHiddenFiles) { onSetShowHidden() } }
         item(key = "sw_gi", contentType = "switch") { SwitchRow("Respect .gitignore", "Skip ignored files in core search", prefs.respectGitignore, onSetRespectGitignore) }
         item(key = "sw_del", contentType = "switch") { SwitchRow("Confirm Before Delete", "Prompt before removing files", prefs.confirmDelete, onSetConfirmDelete) }

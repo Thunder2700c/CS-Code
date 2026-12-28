@@ -47,6 +47,9 @@ class WorkspaceRepository(
                         isHidden = f.name.startsWith("."),
                         fileClass = if (f.isDirectory) FileClass.TEXT else core.classifyPath(f.name),
                         depth = depth,
+                        childCount = if (f.isDirectory) {
+                            f.listFiles()?.count { includeHidden || !it.name.startsWith(".") } ?: 0
+                        } else -1,
                     )
                 }
         }
@@ -126,43 +129,138 @@ class WorkspaceRepository(
             }.getOrDefault(false)
         }
 
-    suspend fun createEntry(parentUriString: String, name: String, isDir: Boolean): WorkspaceEntry? =
+    suspend fun createEntry(parentUriString: String, rawPath: String, isDir: Boolean): WorkspaceEntry? =
         withContext(Dispatchers.IO) {
-            val clean = name.trim()
-            if (clean.isEmpty() || clean.contains('/') || clean.contains('\\') || clean == "." || clean == "..") {
+            val normalized = rawPath.trim().replace('\\', '/').trim('/')
+            if (normalized.isEmpty()) return@withContext null
+            val segments = normalized.split('/').filter { it.isNotEmpty() }
+            if (segments.isEmpty() || segments.any { it == "." || it == ".." || it.contains('\u0000') }) {
                 return@withContext null
             }
             val uri = Uri.parse(parentUriString)
             if (uri.scheme == "file") {
-                val target = File(uri.path ?: return@withContext null, clean)
-                val ok = if (isDir) target.mkdirs() else target.createNewFile()
-                if (!ok && !target.exists()) return@withContext null
+                val baseDir = File(uri.path ?: return@withContext null)
+                val target = File(baseDir, segments.joinToString(File.separator))
+                val baseCanon = runCatching { baseDir.canonicalPath }.getOrNull() ?: return@withContext null
+                val tgtCanon = runCatching { target.canonicalPath }.getOrNull() ?: return@withContext null
+                if (!tgtCanon.startsWith(baseCanon + File.separator)) return@withContext null
+                val ok = if (isDir) {
+                    target.mkdirs() || target.isDirectory
+                } else {
+                    target.parentFile?.mkdirs()
+                    target.createNewFile() || target.isFile
+                }
+                if (!ok) return@withContext null
                 return@withContext WorkspaceEntry(
                     id = target.toURI().toString(),
                     name = target.name,
                     uriString = Uri.fromFile(target).toString(),
                     isDirectory = isDir,
-                    sizeBytes = 0L,
+                    sizeBytes = if (isDir) 0L else target.length(),
                     isHidden = target.name.startsWith("."),
                     fileClass = if (isDir) FileClass.TEXT else core.classifyPath(target.name),
+                    childCount = if (isDir) 0 else -1,
                 )
             }
-            val parent = DocumentFile.fromTreeUri(context, uri) ?: return@withContext null
+            var cur = DocumentFile.fromTreeUri(context, uri)
+                ?: DocumentFile.fromSingleUri(context, uri)
+                ?: return@withContext null
+            for (i in 0 until segments.lastIndex) {
+                val seg = segments[i]
+                cur = cur.findFile(seg)?.takeIf { it.isDirectory }
+                    ?: cur.createDirectory(seg)
+                    ?: return@withContext null
+            }
+            val leaf = segments.last()
             val created = if (isDir) {
-                parent.createDirectory(clean)
+                cur.findFile(leaf)?.takeIf { it.isDirectory } ?: cur.createDirectory(leaf)
             } else {
-                parent.createFile("application/octet-stream", clean)
+                cur.findFile(leaf)?.takeIf { it.isFile } ?: cur.createFile("application/octet-stream", leaf)
             } ?: return@withContext null
             WorkspaceEntry(
                 id = created.uri.toString(),
-                name = created.name ?: clean,
+                name = created.name ?: leaf,
                 uriString = created.uri.toString(),
                 isDirectory = isDir,
                 sizeBytes = 0L,
-                isHidden = clean.startsWith("."),
-                fileClass = if (isDir) FileClass.TEXT else core.classifyPath(clean),
+                isHidden = leaf.startsWith("."),
+                fileClass = if (isDir) FileClass.TEXT else core.classifyPath(leaf),
+                childCount = if (isDir) 0 else -1,
             )
         }
+
+    suspend fun duplicateEntry(uriString: String, fallbackParentUri: String): WorkspaceEntry? =
+        withContext(Dispatchers.IO) {
+            val uri = Uri.parse(uriString)
+            val name = resolveDisplayName(uriString)
+            val dot = name.lastIndexOf('.')
+            val isDir = isDirectory(uri)
+            val stem = if (!isDir && dot > 0) name.substring(0, dot) else name
+            val ext = if (!isDir && dot > 0) name.substring(dot) else ""
+            val parentUri = if (uri.scheme == "file") {
+                File(uri.path ?: return@withContext null).parentFile?.let { Uri.fromFile(it).toString() }
+                    ?: fallbackParentUri
+            } else {
+                fallbackParentUri
+            }
+            val existing = listChildren(parentUri, includeHidden = true).map { it.name }.toSet()
+            var candidate = "$stem copy$ext"
+            var n = 2
+            while (candidate in existing && n < 200) {
+                candidate = "$stem copy $n$ext"
+                n++
+            }
+            val copied = copyNodeRecursive(uriString, parentUri, candidate, ConflictPolicy.KEEP_BOTH, depth = 0)
+            if (!copied.first) return@withContext null
+            findChildByName(parentUri, candidate)
+        }
+
+    suspend fun findIndexHtmlUri(rootUriString: String): String? = withContext(Dispatchers.IO) {
+        val children = listChildren(rootUriString, includeHidden = false)
+        children.firstOrNull { !it.isDirectory && it.name.equals("index.html", ignoreCase = true) }?.uriString
+            ?: children.firstOrNull { !it.isDirectory && it.name.equals("index.htm", ignoreCase = true) }?.uriString
+    }
+
+    fun parentFolderUri(rootUriString: String, currentDirUriString: String): String? {
+        val root = Uri.parse(rootUriString)
+        val cur = Uri.parse(currentDirUriString)
+        if (root.scheme == "file" && cur.scheme == "file") {
+            val rootCanon = runCatching { File(root.path ?: "").canonicalPath }.getOrNull() ?: return null
+            val curFile = runCatching { File(cur.path ?: "").canonicalFile }.getOrNull() ?: return null
+            if (curFile.path == rootCanon || !curFile.path.startsWith(rootCanon + File.separator)) return null
+            val parent = curFile.parentFile ?: return null
+            return if (parent.path == rootCanon || parent.path.startsWith(rootCanon + File.separator)) {
+                Uri.fromFile(parent).toString()
+            } else null
+        }
+        val rel = relativePathInWorkspace(rootUriString, currentDirUriString) ?: return null
+        if (rel.isEmpty()) return null
+        val parentRel = rel.substringBeforeLast('/', "")
+        if (parentRel.isEmpty()) return rootUriString
+        return resolveWorkspaceDocumentDir(rootUriString, parentRel)?.uri?.toString() ?: rootUriString
+    }
+
+    private fun resolveWorkspaceDocumentDir(rootUriString: String, rawRel: String): DocumentFile? {
+        val rootUri = Uri.parse(rootUriString)
+        if (rootUri.scheme == "file") return null
+        var cur: DocumentFile = DocumentFile.fromTreeUri(context, rootUri) ?: return null
+        for (seg in rawRel.split('/').filter { it.isNotEmpty() }) {
+            if (seg == "." || seg == "..") return null
+            cur = cur.findFile(seg) ?: return null
+        }
+        return cur.takeIf { it.isDirectory }
+    }
+
+    fun folderDisplayName(uriString: String): String {
+        val uri = Uri.parse(uriString)
+        if (uri.scheme == "file") {
+            return File(uri.path ?: uriString).name.ifBlank { uriString }
+        }
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+            ?: runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+        return docId?.substringAfterLast(':')?.substringAfterLast('/')?.ifBlank { "Workspace" }
+            ?: resolveDisplayName(uriString)
+    }
 
     suspend fun renameEntry(uriString: String, newName: String): Boolean =
         withContext(Dispatchers.IO) {

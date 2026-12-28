@@ -10,11 +10,14 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -28,10 +31,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.foundation.clickable
 import dev.cscode.core.ConsoleLevel
 import dev.cscode.core.OpenTab
 import dev.cscode.data.WorkspaceRepository
@@ -45,8 +48,11 @@ private const val PREVIEW_BASE_URL = "https://$PREVIEW_HOST/"
 
 /**
  * Sandboxed offline WebView preview for HTML/CSS/JS workspaces and Markdown documents.
+ * - Renders a clean native Compose empty state instead of broken `data:` URLs when no
+ *   previewable file is active.
  * - Blocks ALL external network requests (`blockNetworkLoads = true` + host check).
- * - Confines local file reads strictly within the active workspace root (rejects `../`).
+ * - Resolves nested relative paths against the active HTML file's parent folder while
+ *   clamping strictly inside the workspace root (rejects `../` escape).
  * - Captures JS console output and uncaught errors via `WebChromeClient.onConsoleMessage`.
  */
 @SuppressLint("SetJavaScriptEnabled")
@@ -55,6 +61,10 @@ fun PreviewPane(
     activeTab: OpenTab?,
     workspaceRootUri: String?,
     repo: WorkspaceRepository,
+    indexHtmlUri: String?,
+    isExpanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onOpenIndexHtml: (String) -> Unit,
     onConsoleLog: (ConsoleLevel, String, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -62,9 +72,12 @@ fun PreviewPane(
     var reloadNonce by remember { mutableIntStateOf(0) }
     val shape = RoundedCornerShape(18.dp)
     val isMarkdown = activeTab?.languageLabel == "MD"
+    val isHtml = activeTab?.languageLabel == "HTML"
+    val isPreviewable = isMarkdown || isHtml
+
     val activeRelPath = remember(workspaceRootUri, activeTab?.uriString, activeTab?.title) {
         val tab = activeTab ?: return@remember ""
-        if (!workspaceRootUri.isNullOrBlank()) {
+        if (!workspaceRootUri.isNullOrBlank() && !tab.isUntitled) {
             repo.relativePathInWorkspace(workspaceRootUri, tab.uriString) ?: tab.title
         } else {
             tab.title
@@ -89,27 +102,89 @@ fun PreviewPane(
             Text(
                 text = when {
                     isMarkdown -> "Markdown Preview (offline)"
-                    activeTab?.languageLabel == "HTML" -> "https://$PREVIEW_HOST/$activeRelPath"
+                    isHtml -> "https://$PREVIEW_HOST/$activeRelPath"
                     else -> "Offline Sandbox Preview"
                 },
                 color = palette.textMuted,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
             )
-            Text(
-                text = "Reload",
-                color = palette.accent,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable { reloadNonce++ }
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (isPreviewable) {
+                    Text(
+                        text = "Reload",
+                        color = palette.accent,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { reloadNonce++ }
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
+                }
+                Text(
+                    text = if (isExpanded) "Shrink" else "Expand",
+                    color = palette.text,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.surface.copy(alpha = 0.7f))
+                        .border(1.dp, palette.border, RoundedCornerShape(999.dp))
+                        .clickable(onClick = onToggleExpand)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
         }
 
-        val payloadKey = "${activeTab?.uriString}_${activeRelPath}_${reloadNonce}_${activeTab?.content?.hashCode()}_${palette.id}"
+        if (!isPreviewable || activeTab == null) {
+            // Native Compose empty state — NEVER feed empty/broken `data:` URLs to WebView!
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(palette.editorBg)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = "Open an .html or .md file to preview",
+                    color = palette.text,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Offline sandbox blocks external network requests and keeps paths inside your workspace.",
+                    color = palette.textMuted,
+                    fontSize = 10.5.sp,
+                )
+                if (indexHtmlUri != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Preview index.html",
+                        color = palette.accent,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.accentSoft)
+                            .border(1.dp, palette.accent, RoundedCornerShape(999.dp))
+                            .clickable { onOpenIndexHtml(indexHtmlUri) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+            }
+            return@Column
+        }
+
+        val payloadKey = "${activeTab.uriString}_${activeRelPath}_${reloadNonce}_${activeTab.content.hashCode()}_${palette.id}"
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
@@ -147,6 +222,8 @@ fun PreviewPane(
                             request: WebResourceRequest,
                         ): WebResourceResponse? {
                             val url = request.url
+                            // Allow inline data: images/SVGs rendered inside HTML documents
+                            if (url.scheme == "data" || url.scheme == "about") return null
                             if (url.scheme != "https" || url.host != PREVIEW_HOST) {
                                 return WebResourceResponse(
                                     "text/plain",
@@ -166,8 +243,8 @@ fun PreviewPane(
                                     emptyMap(),
                                     ByteArrayInputStream(ByteArray(0)),
                                 )
-                            if (activeTab != null && (rel.isEmpty() || rel == activeRelPath)) {
-                                if (activeTab.languageLabel == "HTML") {
+                            if (rel.isEmpty() || rel == activeRelPath) {
+                                if (isHtml) {
                                     return WebResourceResponse(
                                         "text/html",
                                         "UTF-8",
@@ -196,37 +273,16 @@ fun PreviewPane(
                 webView.settings.javaScriptEnabled = !isMarkdown
                 if (webView.tag != payloadKey) {
                     webView.tag = payloadKey
-                    when {
-                        activeTab == null -> {
-                            webView.loadDataWithBaseURL(
-                                PREVIEW_BASE_URL,
-                                styledNoticeHtml("Open an HTML or Markdown file to preview offline.", palette),
-                                "text/html",
-                                "UTF-8",
-                                null,
-                            )
-                        }
-                        isMarkdown -> {
-                            webView.loadDataWithBaseURL(
-                                PREVIEW_BASE_URL,
-                                renderMarkdownToHtml(activeTab.content, palette),
-                                "text/html",
-                                "UTF-8",
-                                null,
-                            )
-                        }
-                        activeTab.languageLabel == "HTML" -> {
-                            webView.loadUrl("${PREVIEW_BASE_URL}$activeRelPath")
-                        }
-                        else -> {
-                            webView.loadDataWithBaseURL(
-                                PREVIEW_BASE_URL,
-                                styledNoticeHtml("Preview supports HTML workspaces and Markdown (.md) files.", palette),
-                                "text/html",
-                                "UTF-8",
-                                null,
-                            )
-                        }
+                    if (isMarkdown) {
+                        webView.loadDataWithBaseURL(
+                            PREVIEW_BASE_URL,
+                            renderMarkdownToHtml(activeTab.content, palette),
+                            "text/html",
+                            "UTF-8",
+                            null,
+                        )
+                    } else {
+                        webView.loadUrl("${PREVIEW_BASE_URL}$activeRelPath")
                     }
                 }
             },
@@ -247,10 +303,6 @@ private fun notFoundResponse() = WebResourceResponse(
     ByteArrayInputStream(ByteArray(0)),
 )
 
-/**
- * Normalizes a URL path strictly inside the workspace root (resolves harmless `.` / `sub/../a`,
- * rejects escaping `..` above root, backslashes, or NUL bytes).
- */
 private fun normalizeRelativePath(raw: String): String? {
     if (raw.contains('\u0000') || raw.contains('\\')) return null
     val stack = mutableListOf<String>()
@@ -286,15 +338,6 @@ private fun escapeHtml(raw: String): String = raw
     .replace(">", "&gt;")
     .replace("\"", "&quot;")
 
-private fun styledNoticeHtml(msg: String, p: CSCodePalette): String {
-    val bg = colorHex(p.editorBg)
-    val fg = colorHex(p.textMuted)
-    return "<!doctype html><html><body style=\"background:$bg;color:$fg;font-family:monospace;font-size:13px;padding:18px;\">${escapeHtml(msg)}</body></html>"
-}
-
-/**
- * Pure offline, XSS-safe Markdown -> HTML renderer (escapes all raw HTML, zero external requests).
- */
 internal fun renderMarkdownToHtml(markdown: String, p: CSCodePalette): String {
     val bg = colorHex(p.editorBg)
     val fg = colorHex(p.text)

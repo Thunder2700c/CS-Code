@@ -10,10 +10,13 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dev.cscode.core.LineEnding
+import dev.cscode.core.RecentWorkspace
 import dev.cscode.ui.theme.GlassIntensity
 import dev.cscode.ui.theme.ThemeRegistry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.csCodeDataStore by preferencesDataStore(name = "cscode_prefs")
 
@@ -45,6 +48,7 @@ data class UiPreferences(
     val onboardingCompleted: Boolean = false,
     val persistedTreeUris: Set<String> = emptySet(),
     val activeTreeUri: String? = null,
+    val recentWorkspaces: List<RecentWorkspace> = emptyList(),
     val lastOpenTabUris: List<String> = emptyList(),
     val lastActiveTabUri: String? = null,
 )
@@ -77,6 +81,7 @@ class PreferencesStore(private val context: Context) {
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         val TREE_URIS = stringSetPreferencesKey("persisted_tree_uris")
         val ACTIVE_TREE = stringPreferencesKey("active_tree_uri")
+        val RECENT_WORKSPACES = stringPreferencesKey("recent_workspaces_json")
         val OPEN_TABS = stringPreferencesKey("last_open_tabs")
         val ACTIVE_TAB = stringPreferencesKey("last_active_tab")
     }
@@ -111,6 +116,7 @@ class PreferencesStore(private val context: Context) {
             onboardingCompleted = p[Keys.ONBOARDING_DONE] ?: false,
             persistedTreeUris = p[Keys.TREE_URIS] ?: emptySet(),
             activeTreeUri = p[Keys.ACTIVE_TREE],
+            recentWorkspaces = decodeRecents(p[Keys.RECENT_WORKSPACES]),
             lastOpenTabUris = p[Keys.OPEN_TABS]?.split('\n')?.filter { it.isNotBlank() } ?: emptyList(),
             lastActiveTabUri = p[Keys.ACTIVE_TAB],
         )
@@ -160,7 +166,62 @@ class PreferencesStore(private val context: Context) {
         }
     }
 
-    suspend fun setActiveTree(uri: String) = edit { it[Keys.ACTIVE_TREE] = uri }
+    suspend fun setActiveTree(uri: String?) = edit {
+        if (uri == null) it.remove(Keys.ACTIVE_TREE) else it[Keys.ACTIVE_TREE] = uri
+    }
+
+    suspend fun upsertRecentWorkspace(item: RecentWorkspace) = edit {
+        val current = decodeRecents(it[Keys.RECENT_WORKSPACES]).toMutableList()
+        val existingIdx = current.indexOfFirst { r -> r.uriString == item.uriString }
+        val keptPin = if (existingIdx >= 0) current[existingIdx].isPinned else item.isPinned
+        if (existingIdx >= 0) current.removeAt(existingIdx)
+        current.add(0, item.copy(isPinned = keptPin))
+        val sorted = current.sortedByDescending { r -> r.isPinned }.take(15)
+        it[Keys.RECENT_WORKSPACES] = encodeRecents(sorted)
+    }
+
+    suspend fun togglePinRecent(uriString: String) = edit {
+        val updated = decodeRecents(it[Keys.RECENT_WORKSPACES])
+            .map { r -> if (r.uriString == uriString) r.copy(isPinned = !r.isPinned) else r }
+            .sortedByDescending { r -> r.isPinned }
+        it[Keys.RECENT_WORKSPACES] = encodeRecents(updated)
+    }
+
+    suspend fun removeRecent(uriString: String) = edit {
+        val updated = decodeRecents(it[Keys.RECENT_WORKSPACES]).filterNot { r -> r.uriString == uriString }
+        it[Keys.RECENT_WORKSPACES] = encodeRecents(updated)
+    }
+
+    private fun decodeRecents(raw: String?): List<RecentWorkspace> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            List(arr.length()) { i ->
+                val o = arr.getJSONObject(i)
+                RecentWorkspace(
+                    uriString = o.getString("uri"),
+                    displayName = o.getString("name"),
+                    isPinned = o.optBoolean("pin", false),
+                    isPosix = o.optBoolean("posix", true),
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeRecents(items: List<RecentWorkspace>): String {
+        val arr = JSONArray()
+        items.forEach { r ->
+            arr.put(
+                JSONObject().apply {
+                    put("uri", r.uriString)
+                    put("name", r.displayName)
+                    put("pin", r.isPinned)
+                    put("posix", r.isPosix)
+                },
+            )
+        }
+        return arr.toString()
+    }
 
     suspend fun saveSession(tabUris: List<String>, activeUri: String?) = edit {
         it[Keys.OPEN_TABS] = tabUris.joinToString("\n")

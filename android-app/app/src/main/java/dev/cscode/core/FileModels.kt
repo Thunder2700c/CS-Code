@@ -32,6 +32,20 @@ enum class ConflictPolicy {
     KEEP_BOTH,
 }
 
+enum class ProjectTemplate(val label: String, val subtitle: String) {
+    BLANK("Blank Folder", "Empty workspace directory"),
+    WEB_STARTER("Web Starter", "index.html + style.css + app.js"),
+    JSON_CONFIG("JSON Config", "config.json ready for Format / Lint"),
+}
+
+@Immutable
+data class RecentWorkspace(
+    val uriString: String,
+    val displayName: String,
+    val isPinned: Boolean = false,
+    val isPosix: Boolean = true,
+)
+
 @Immutable
 data class ConsoleLogEntry(
     val id: Long,
@@ -128,6 +142,7 @@ data class WorkspaceEntry(
     val isHidden: Boolean,
     val fileClass: FileClass,
     val depth: Int = 0,
+    val childCount: Int = -1,
 )
 
 @Immutable
@@ -141,6 +156,7 @@ data class OpenTab(
     val cursorLine: Int = 0,
     val cursorColumn: Int = 0,
     val isReadOnlyBinary: Boolean = false,
+    val isUntitled: Boolean = false,
 )
 
 @Immutable
