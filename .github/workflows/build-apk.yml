@@ -1,0 +1,145 @@
+name: Build & Verify CS Code (M2 Compile-Only)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.25"
+  NDK_VERSION: "28.0.13004108"
+  GRADLE_VERSION: "8.13"
+
+jobs:
+  blood-core-check:
+    name: Blood Core & .csext Plugin Checks (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld curl python3
+
+      - name: Install pinned Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          BLOOD_VERSION="v${{ env.BLOOD_VERSION }}" sh install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Blood & Clang versions
+        run: |
+          blood --version
+          clang --version | head -n 1
+
+      - name: Build & verify examples/json-tools-ext (.csext)
+        run: |
+          set -euo pipefail
+          cd examples/json-tools-ext
+          mkdir -p build
+          blood test
+          blood check
+          blood lint
+          BLOOD_CPU=-mno-simd128 blood build json_tools_ext --target wasm32-unknown-unknown --emit cdylib -o build/main.wasm
+          cd ../..
+          python3 tools/pack_csext.py
+
+      - name: Run cscode-core tests, check, lint & host cdylib build
+        working-directory: cscode-core
+        run: |
+          set -euo pipefail
+          mkdir -p include build
+          blood test
+          blood check
+          blood lint
+          blood build cscode_core --emit cdylib --emit-header include/cscode_core.h -o build/libcscode_core.so
+          ls -lh build/libcscode_core.so include/cscode_core.h
+
+  android-compile-check:
+    name: Android Compile-Only Check (arm64-v8a, Stub JNI Mode)
+    needs: blood-core-check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK 36 & NDK r28
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-36 build-tools;36.0.0 cmake;3.22.1 ndk;${{ env.NDK_VERSION }}"
+
+      - name: Set up Gradle ${{ env.GRADLE_VERSION }}
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: FOSS dependency audit
+        run: |
+          set -euo pipefail
+          if grep -riE "play-services|firebase|admob|crashlytics|com\.google\.android\.gms" android-app/; then
+            echo "ERROR: Forbidden proprietary dependency detected!"
+            exit 1
+          fi
+          echo "OK: zero proprietary/Play Services dependencies in android-app/"
+
+      - name: Compile Kotlin & assembleDebug (verification only — not released)
+        working-directory: android-app
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
+        run: |
+          set -euo pipefail
+          echo "JNI mode: STUB (CSCODE_HAS_BLOOD_CORE=0) for M2 compile check"
+          gradle --no-daemon --stacktrace :app:compileDebugKotlin :app:assembleDebug
+
+      - name: Inspect debug APK size & verify 16 KiB ELF alignment on .so libs
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
+        run: |
+          set -euo pipefail
+          APK="android-app/app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK"
+          SIZE_BYTES=$(stat -c%s "$APK")
+          echo "Debug APK (early tracking only, unshrunk): ${SIZE_BYTES} bytes ($((SIZE_BYTES / 1024 / 1024)) MiB)"
+          python3 - "$APK" <<'PY'
+          import os, subprocess, sys, tempfile, zipfile
+          apk = sys.argv[1]
+          readelf = os.path.join(
+              os.environ["ANDROID_NDK_HOME"],
+              "toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf",
+          )
+          with zipfile.ZipFile(apk) as zf, tempfile.TemporaryDirectory() as td:
+              sos = [n for n in zf.namelist() if n.endswith(".so")]
+              print(f"Found {len(sos)} native .so files:")
+              for name in sos:
+                  out = os.path.join(td, os.path.basename(name))
+                  with open(out, "wb") as f:
+                      f.write(zf.read(name))
+                  res = subprocess.run([readelf, "-l", out], capture_output=True, text=True, check=True)
+                  aligns = []
+                  lines = res.stdout.splitlines()
+                  for i, ln in enumerate(lines):
+                      parts = ln.split()
+                      if parts and parts[0] == "LOAD":
+                          if len(parts) >= 8 and parts[-1].startswith("0x"):
+                              aligns.append(int(parts[-1], 16))
+                          elif i + 1 < len(lines):
+                              nxt_parts = lines[i + 1].split()
+                              if nxt_parts and nxt_parts[-1].startswith("0x"):
+                                  aligns.append(int(nxt_parts[-1], 16))
+                  min_align = min(aligns) if aligns else 0
+                  status = "OK" if min_align >= 0x4000 else "FAIL"
+                  print(f"  [{status}] {name}: min LOAD Align = {hex(min_align)}")
+                  if min_align < 0x4000:
+                      sys.exit(1)
+          PY

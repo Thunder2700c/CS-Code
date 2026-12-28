@@ -1,0 +1,219 @@
+namespace cscode_core
+
+pub const CABI_OK: i32 = 0
+pub const CABI_ERR_UTF8: i32 = -1
+pub const CABI_ERR_IO: i32 = -2
+pub const CABI_ERR_BUF_TOO_SMALL: i32 = -3
+pub const CABI_ERR_SYNTAX: i32 = -4
+pub const CABI_ERR_INVALID_EXT: i32 = -5
+pub const CABI_ERR_REGEX: i32 = -6
+
+priv fn write_bytes_into(src: [u8], mut out_buf: [u8]) -> i32 {
+    if src.len() > out_buf.len() { return CABI_ERR_BUF_TOO_SMALL }
+    for i in 0..src.len() {
+        out_buf[i] = src[i]
+    }
+    src.len().to_i32()
+}
+
+priv fn format_manifest_summary(m: ExtManifest, mut out_buf: [u8]) -> i32 {
+    let b = std.bytes.Bytes.with_capacity(256)
+    b.push_str("OK\t")
+    b.push_str(m.id)
+    b.push_byte(9)
+    b.push_str(m.name)
+    b.push_byte(9)
+    b.push_str(m.version)
+    b.push_byte(9)
+    match m.wasm_entry {
+        .Some(w) => b.push_str(w)
+        .None => ()
+    }
+    b.push_byte(9)
+    for i in 0..m.permissions.len() {
+        if i > 0 { b.push_byte(44) } // ','
+        b.push_str(m.permissions[i])
+    }
+    write_bytes_into(b.view_of(), mut out_buf)
+}
+
+/// C-ABI: classify path strictly (`0=Text, 1=Binary, 2=ExtensionPkg(.csext), 3=Archive`).
+@export("cscode_classify_path")
+pub fn cscode_classify_path(path_utf8: [u8]) -> i32 {
+    let path: str = std.text.from_utf8_slice(path_utf8) catch {
+        std.Malformed { .. } => return CABI_ERR_UTF8
+    }
+    classify_path(path).code()
+}
+
+/// C-ABI: validate JSON bytes and write `OK` or `ERR\tline\tcol\tmessage` into `out_buf`.
+@export("cscode_validate_json")
+pub fn cscode_validate_json(json_bytes: [u8], mut out_buf: [u8]) -> i32 {
+    let diag = validate_json(json_bytes)
+    if diag.ok {
+        return write_bytes_into(std.bytes.of_str("OK").view_of(), mut out_buf)
+    }
+    let b = std.bytes.Bytes.with_capacity(128)
+    b.push_str("ERR\t")
+    b.push_u64(diag.line)
+    b.push_byte(9)
+    b.push_u64(diag.col)
+    b.push_byte(9)
+    b.push_str(diag.message)
+    write_bytes_into(b.view_of(), mut out_buf)
+}
+
+/// C-ABI: atomic write (`durable != 0` fsyncs file and parent dir).
+@export("cscode_atomic_write")
+pub fn cscode_atomic_write(path_utf8: [u8], content: [u8], durable: i32) -> i32 {
+    let path: str = std.text.from_utf8_slice(path_utf8) catch {
+        std.Malformed { .. } => return CABI_ERR_UTF8
+    }
+    provide { std.sys.SystemFs } {
+        try {
+            if durable != 0 {
+                atomic_write_durable(path, content)?
+            } else {
+                atomic_write_fast(path, content)?
+            }
+            CABI_OK
+        } catch {
+            std.sys.IoError { .. } => CABI_ERR_IO
+        }
+    }
+}
+
+/// C-ABI: convert line endings (`target_crlf == 0` -> LF, `!= 0` -> CRLF).
+@export("cscode_convert_eol")
+pub fn cscode_convert_eol(content: [u8], target_crlf: i32, mut out_buf: [u8]) -> i32 {
+    let target: LineEnding = if target_crlf != 0 { .Crlf } else { .Lf }
+    let converted = normalize_line_endings(content, target)
+    write_bytes_into(converted.view_of(), mut out_buf)
+}
+
+/// C-ABI: bracket match at `cursor` (`out_open`/`out_close` populated when return == 1; 0 = none).
+@export("cscode_bracket_match")
+pub fn cscode_bracket_match(content: [u8], cursor: u64, mut out_open: u64, mut out_close: u64) -> i32 {
+    let r = match_bracket(content, cursor)
+    if r.found {
+        out_open = r.open_pos
+        out_close = r.close_pos
+        1
+    } else {
+        0
+    }
+}
+
+/// C-ABI: paginated literal/regex workspace search writing TSV into fixed-size `out_buf`.
+/// Flags: `include_hidden`, `respect_gitignore`, `case_sensitive`, `is_regex`.
+@export("cscode_search_page")
+pub fn cscode_search_page(
+    root_utf8: [u8],
+    query_utf8: [u8],
+    offset: u64,
+    limit: u64,
+    include_hidden: i32,
+    respect_gitignore: i32,
+    case_sensitive: i32,
+    is_regex: i32,
+    mut out_buf: [u8],
+) -> i32 {
+    let root: str = std.text.from_utf8_slice(root_utf8) catch {
+        std.Malformed { .. } => return CABI_ERR_UTF8
+    }
+    let query: str = std.text.from_utf8_slice(query_utf8) catch {
+        std.Malformed { .. } => return CABI_ERR_UTF8
+    }
+    let opts = SearchOptions {
+        include_hidden: include_hidden != 0
+        respect_gitignore: respect_gitignore != 0
+        case_sensitive: case_sensitive != 0
+        is_regex: is_regex != 0
+        offset
+        limit
+    }
+    let cancel = CancelToken { cancelled: false }
+    let page = provide { std.sys.SystemFs } {
+        search_workspace(root, query, opts, cancel)
+    }
+    if !page.error.is_empty() {
+        let eb = std.bytes.Bytes.with_capacity(128)
+        eb.push_str("ERR\t")
+        eb.push_str(page.error)
+        let _ = write_bytes_into(eb.view_of(), mut out_buf)
+        return CABI_ERR_REGEX
+    }
+    let out = std.bytes.Bytes.with_capacity(512)
+    out.push_str("TOTAL\t")
+    out.push_u64(page.total_matches)
+    out.push_str("\tCOUNT\t")
+    out.push_u64(page.items.len())
+    out.push_byte(10)
+    for item in page.items {
+        out.push_str(item.path)
+        out.push_byte(9)
+        out.push_u64(item.line)
+        out.push_byte(9)
+        out.push_u64(item.col)
+        out.push_byte(9)
+        out.push_str(item.preview)
+        out.push_byte(10)
+    }
+    write_bytes_into(out.view_of(), mut out_buf)
+}
+
+/// C-ABI: validate `.csext` `manifest.json` bytes and write `OK\tid\tname\tversion\twasm\tperms` or `ERR\tmsg`.
+@export("cscode_validate_manifest")
+pub fn cscode_validate_manifest(manifest_bytes: [u8], mut out_buf: [u8]) -> i32 {
+    try {
+        let m = validate_manifest_json(manifest_bytes)?
+        format_manifest_summary(m, mut out_buf)
+    } catch {
+        err => {
+            let eb = std.bytes.Bytes.with_capacity(128)
+            eb.push_str("ERR\t")
+            eb.push_str(err.message())
+            let _ = write_bytes_into(eb.view_of(), mut out_buf)
+            CABI_ERR_INVALID_EXT
+        }
+    }
+}
+
+/// C-ABI: validate raw `.csext` ZIP package bytes (zip-slip, symlink, bomb, manifest, wasm magic).
+@export("cscode_validate_csext_bytes")
+pub fn cscode_validate_csext_bytes(zip_bytes: [u8], mut out_buf: [u8]) -> i32 {
+    try {
+        let m = validate_csext_bytes(zip_bytes)?
+        format_manifest_summary(m, mut out_buf)
+    } catch {
+        err => {
+            let eb = std.bytes.Bytes.with_capacity(128)
+            eb.push_str("ERR\t")
+            eb.push_str(err.message())
+            let _ = write_bytes_into(eb.view_of(), mut out_buf)
+            CABI_ERR_INVALID_EXT
+        }
+    }
+}
+
+/// C-ABI: validate a `.csext` file on disk (bounded read, no symlink follow).
+@export("cscode_validate_csext_file")
+pub fn cscode_validate_csext_file(path_utf8: [u8], mut out_buf: [u8]) -> i32 {
+    let path: str = std.text.from_utf8_slice(path_utf8) catch {
+        std.Malformed { .. } => return CABI_ERR_UTF8
+    }
+    provide { std.sys.SystemFs } {
+        try {
+            let m = validate_csext_file(path)?
+            format_manifest_summary(m, mut out_buf)
+        } catch {
+            err => {
+                let eb = std.bytes.Bytes.with_capacity(128)
+                eb.push_str("ERR\t")
+                eb.push_str(err.message())
+                let _ = write_bytes_into(eb.view_of(), mut out_buf)
+                CABI_ERR_INVALID_EXT
+            }
+        }
+    }
+}

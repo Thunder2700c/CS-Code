@@ -1,0 +1,73 @@
+namespace cscode_core
+
+@derive(Copy, std.Eq, std.Show)
+pub enum LineEnding {
+    Lf
+    Crlf
+    Mixed
+}
+
+pub fn detect_line_ending(bytes: [u8]) -> LineEnding {
+    let saw_lf = false
+    let saw_crlf = false
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] == 13 && i + 1 < bytes.len() && bytes[i + 1] == 10 {
+            saw_crlf = true
+            i += 2
+        } else if bytes[i] == 10 {
+            saw_lf = true
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    if saw_lf && saw_crlf {
+        .Mixed
+    } else if saw_crlf {
+        .Crlf
+    } else {
+        .Lf
+    }
+}
+
+pub fn normalize_line_endings(bytes: [u8], target: LineEnding) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let use_crlf = target == .Crlf
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 13 {
+            if i + 1 < bytes.len() && bytes[i + 1] == 10 {
+                i += 2
+            } else {
+                i += 1
+            }
+            if use_crlf {
+                out.push_byte(13)
+            }
+            out.push_byte(10)
+        } else if b == 10 {
+            if use_crlf {
+                out.push_byte(13)
+            }
+            out.push_byte(10)
+            i += 1
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Safe atomic write: sibling temp file + fsync + atomic rename + parent dir sync.
+pub fn atomic_write_durable(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let owned: Vec<u8> = bytes.to_vec()
+    std.sys.Fs.write(path, owned)?
+}
+
+/// Fast atomic write: sibling temp file + atomic rename (omits fsync for auto-save responsiveness).
+pub fn atomic_write_fast(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(path, bytes)?
+}

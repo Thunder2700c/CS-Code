@@ -1,0 +1,17 @@
+Package {
+    name: "cscode_core"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: [
+            "cscode_classify_path"
+            "cscode_validate_json"
+            "cscode_atomic_write"
+            "cscode_convert_eol"
+            "cscode_bracket_match"
+            "cscode_search_page"
+            "cscode_validate_manifest"
+            "cscode_validate_csext_bytes"
+            "cscode_validate_csext_file"
+        ]
+    }
+}

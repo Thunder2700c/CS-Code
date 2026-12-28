@@ -1,0 +1,1956 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Crimson Studio Code — Crimson Liquid Glass Preview</title>
+<style>
+  :root {
+    --bg: #090B10;
+    --surface: #11141C;
+    --surface-raised: #191E2A;
+    --editor-bg: #0B0D13;
+    --gutter-bg: #090B10;
+    --border: #262D3C;
+    --text: #F0F3F8;
+    --text-muted: #949DB2;
+    --accent: #E11D48;
+    --accent-alt: #BE123C;
+    --accent-soft: rgba(225, 29, 72, 0.16);
+    --on-accent: #FFFFFF;
+    --secondary: #38BDF8;
+    --success: #22C55E;
+    --warning: #F59E0B;
+    --danger: #EF4444;
+    --pool-a: #E11D48;
+    --pool-b: #312E81;
+    --pool-c: #0F172A;
+    --pool-opacity: 0.34;
+    --glass-rgb: 18, 22, 32;
+    --spec-rgb: 255, 255, 255;
+
+    /* Balanced defaults (updated dynamically by JS for Off / Balanced / High and Light/Dark) */
+    --blur-thin: 14px;
+    --blur-reg: 18px;
+    --blur-elev: 26px;
+    --alpha-thin: 0.56;
+    --alpha-reg: 0.66;
+    --alpha-elev: 0.78;
+    --rim-thin: 0.22;
+    --rim-reg: 0.26;
+    --rim-elev: 0.34;
+    --sheen-a: 0.10;
+    --editor-alpha: 0.96;
+
+    --font-sans: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    min-height: 100%;
+    background: #050609;
+    color: #E2E8F0;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .stage {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 14px 10px 30px;
+    gap: 12px;
+  }
+
+  /* Stage Control Dock */
+  .stage-bar {
+    width: 100%;
+    max-width: 980px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 12px;
+    background: rgba(16, 19, 27, 0.86);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 16px;
+    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+  .stage-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .stage-logo {
+    width: 30px; height: 30px;
+    border-radius: 9px;
+    background: radial-gradient(circle at 50% 45%, #141418, #09090B);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  }
+  .stage-title h1 {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: #F8FAFC;
+  }
+  .stage-title span {
+    display: block;
+    font-size: 10.5px;
+    color: #94A3B8;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .stage-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    align-items: center;
+  }
+  .stage-chip {
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    color: #CBD5E1;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 5px 9px;
+    border-radius: 999px;
+    cursor: pointer;
+    font-family: var(--font-sans);
+    transition: transform 110ms, border-color 140ms, background 140ms, color 140ms;
+  }
+  .stage-chip:hover { border-color: rgba(225, 29, 72, 0.65); color: #FFF; }
+  .stage-chip:active { transform: scale(0.95); }
+  .stage-chip.active {
+    background: rgba(225, 29, 72, 0.22);
+    border-color: rgba(225, 29, 72, 0.85);
+    color: #FFFFFF;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  }
+  .stage-select {
+    background: #141822;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: #E2E8F0;
+    font-size: 11px;
+    padding: 5px 8px;
+    border-radius: 999px;
+    font-family: var(--font-sans);
+    outline: none;
+  }
+  .seg-group {
+    display: inline-flex;
+    background: rgba(0, 0, 0, 0.32);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 999px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: #94A3B8;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 4px 8px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 140ms, color 140ms;
+  }
+  .seg-btn.active {
+    background: rgba(225, 29, 72, 0.28);
+    color: #FFFFFF;
+  }
+
+  /* Phone Shell */
+  .phone {
+    width: 390px;
+    max-width: 100%;
+    height: 800px;
+    max-height: calc(100vh - 108px);
+    min-height: 620px;
+    background: var(--bg);
+    color: var(--text);
+    border-radius: 34px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    border: 1px solid rgba(var(--spec-rgb), 0.14);
+    box-shadow:
+      0 30px 70px rgba(0, 0, 0, 0.65),
+      inset 0 1px 0 rgba(var(--spec-rgb), 0.22);
+    transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* Ambient Optical Backdrop Pools (drift gently beneath glass) */
+  .ambient-layer {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 0;
+  }
+  .pool {
+    position: absolute;
+    border-radius: 50%;
+    filter: blur(56px);
+    opacity: var(--pool-opacity);
+    will-change: transform;
+  }
+  .pool-a {
+    width: 240px; height: 240px;
+    top: -60px; left: -50px;
+    background: var(--pool-a);
+    animation: driftA 22s ease-in-out infinite alternate;
+  }
+  .pool-b {
+    width: 260px; height: 260px;
+    bottom: -40px; right: -70px;
+    background: var(--pool-b);
+    animation: driftB 26s ease-in-out infinite alternate;
+  }
+  .pool-c {
+    width: 200px; height: 200px;
+    top: 38%; left: 32%;
+    background: var(--pool-c);
+    opacity: calc(var(--pool-opacity) * 0.75);
+    animation: driftC 19s ease-in-out infinite alternate;
+  }
+  .phone.glass-off .ambient-layer { display: none; }
+
+  @keyframes driftA {
+    0% { transform: translate(0, 0) scale(1); }
+    100% { transform: translate(42px, 34px) scale(1.12); }
+  }
+  @keyframes driftB {
+    0% { transform: translate(0, 0) scale(1); }
+    100% { transform: translate(-38px, -28px) scale(1.08); }
+  }
+  @keyframes driftC {
+    0% { transform: translate(0, 0) scale(0.96); }
+    100% { transform: translate(-24px, 36px) scale(1.15); }
+  }
+
+  /* 3-Tier Liquid Glass Material Classes */
+  .g-thin {
+    background: linear-gradient(
+      145deg,
+      rgba(var(--spec-rgb), var(--sheen-a)) 0%,
+      rgba(var(--glass-rgb), var(--alpha-thin)) 36%,
+      rgba(var(--glass-rgb), calc(var(--alpha-thin) + 0.08)) 100%
+    );
+    backdrop-filter: blur(var(--blur-thin)) saturate(145%);
+    -webkit-backdrop-filter: blur(var(--blur-thin)) saturate(145%);
+    border: 1px solid rgba(var(--spec-rgb), calc(var(--rim-thin) * 0.55));
+    border-top-color: rgba(var(--spec-rgb), var(--rim-thin));
+    border-left-color: rgba(var(--spec-rgb), calc(var(--rim-thin) * 0.85));
+    box-shadow:
+      0 6px 18px rgba(0, 0, 0, 0.20),
+      inset 0 1px 0 rgba(var(--spec-rgb), calc(var(--rim-thin) * 0.65));
+  }
+  .g-reg {
+    background: linear-gradient(
+      150deg,
+      rgba(var(--spec-rgb), calc(var(--sheen-a) * 1.1)) 0%,
+      rgba(var(--glass-rgb), var(--alpha-reg)) 32%,
+      rgba(var(--glass-rgb), calc(var(--alpha-reg) + 0.07)) 100%
+    );
+    backdrop-filter: blur(var(--blur-reg)) saturate(155%);
+    -webkit-backdrop-filter: blur(var(--blur-reg)) saturate(155%);
+    border: 1px solid rgba(var(--spec-rgb), calc(var(--rim-reg) * 0.45));
+    border-top-color: rgba(var(--spec-rgb), var(--rim-reg));
+    border-left-color: rgba(var(--spec-rgb), calc(var(--rim-reg) * 0.82));
+    box-shadow:
+      0 12px 30px rgba(0, 0, 0, 0.28),
+      inset 0 1px 0 rgba(var(--spec-rgb), calc(var(--rim-reg) * 0.68));
+  }
+  .g-elev {
+    background: linear-gradient(
+      155deg,
+      rgba(var(--spec-rgb), calc(var(--sheen-a) * 1.35)) 0%,
+      rgba(var(--glass-rgb), var(--alpha-elev)) 30%,
+      rgba(var(--glass-rgb), calc(var(--alpha-elev) + 0.08)) 100%
+    );
+    backdrop-filter: blur(var(--blur-elev)) saturate(165%);
+    -webkit-backdrop-filter: blur(var(--blur-elev)) saturate(165%);
+    border: 1px solid rgba(var(--spec-rgb), calc(var(--rim-elev) * 0.48));
+    border-top-color: rgba(var(--spec-rgb), var(--rim-elev));
+    border-left-color: rgba(var(--spec-rgb), calc(var(--rim-elev) * 0.86));
+    box-shadow:
+      0 22px 54px rgba(0, 0, 0, 0.48),
+      inset 0 1px 0 rgba(var(--spec-rgb), calc(var(--rim-elev) * 0.78));
+  }
+
+  .phone.light-theme .g-thin,
+  .phone.light-theme .g-reg,
+  .phone.light-theme .g-elev {
+    box-shadow:
+      0 8px 24px rgba(15, 23, 42, 0.10),
+      inset 0 1px 0 rgba(255, 255, 255, 0.90);
+  }
+  .phone.glass-off .g-thin,
+  .phone.glass-off .g-reg,
+  .phone.glass-off .g-elev {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--surface);
+    border-color: var(--border);
+  }
+
+  /* Phone Chrome Layers sit above ambient backdrop */
+  .phone-chrome {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .status-android {
+    height: 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 20px;
+    font-size: 10px;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  /* Floating Detached Pill Top Bar */
+  .topbar-wrap {
+    padding: 4px 10px 6px;
+    flex-shrink: 0;
+  }
+  .topbar {
+    height: 46px;
+    border-radius: 999px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 6px;
+    gap: 2px;
+  }
+  .topbar-left, .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+  }
+  .topbar-left { flex: 1; }
+  .icon-btn {
+    width: 34px; height: 34px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: transform 110ms, background 140ms, color 140ms;
+  }
+  .icon-btn:hover { background: rgba(var(--spec-rgb), 0.08); color: var(--text); }
+  .icon-btn:active { transform: scale(0.92); }
+  .icon-btn.active {
+    background: var(--accent-soft);
+    border-color: rgba(225, 29, 72, 0.55);
+    color: var(--accent);
+  }
+  .workspace-label { min-width: 0; padding: 0 3px; }
+  .workspace-label .ws-name {
+    font-size: 12.5px;
+    font-weight: 650;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .workspace-label .ws-sub {
+    font-size: 9.5px;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Main Body */
+  .phone-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    overflow: hidden;
+    padding: 0 8px 8px;
+    gap: 7px;
+  }
+
+  .screen {
+    display: none;
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+    gap: 7px;
+    overflow: hidden;
+  }
+  .screen.active { display: flex; }
+
+  /* Floating Glass Tab Strip with Animated Indicator Pill */
+  .tabs-strip {
+    height: 36px;
+    border-radius: 999px;
+    padding: 3px;
+    display: flex;
+    align-items: center;
+    position: relative;
+    overflow-x: auto;
+    scrollbar-width: none;
+    flex-shrink: 0;
+    gap: 2px;
+  }
+  .tabs-strip::-webkit-scrollbar { display: none; }
+  .tab-pill-bg {
+    position: absolute;
+    top: 3px; bottom: 3px;
+    border-radius: 999px;
+    background: linear-gradient(145deg, rgba(225, 29, 72, 0.24), rgba(var(--spec-rgb), 0.10));
+    border: 1px solid rgba(225, 29, 72, 0.55);
+    box-shadow: inset 0 1px 0 rgba(var(--spec-rgb), 0.28);
+    transition: left 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    pointer-events: none;
+    z-index: 0;
+  }
+  .tab {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 999px;
+    color: var(--text-muted);
+    font-size: 11px;
+    font-family: var(--font-mono);
+    white-space: nowrap;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: color 140ms;
+  }
+  .tab.active { color: var(--text); font-weight: 600; }
+  .tab-dot {
+    width: 6px; height: 6px;
+    border-radius: 99px;
+    background: var(--accent);
+    flex-shrink: 0;
+  }
+  .tab-close {
+    font-size: 12px;
+    line-height: 1;
+    opacity: 0.55;
+    padding: 1px 2px;
+    border-radius: 99px;
+  }
+  .tab-close:hover { opacity: 1; background: rgba(var(--spec-rgb), 0.12); }
+
+  /* SACRED CODE CANVAS — High Contrast, Near-Opaque, ZERO Blur Over Code */
+  .editor-shell {
+    flex: 1;
+    min-height: 0;
+    border-radius: 20px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    background: var(--editor-bg);
+    border: 1px solid var(--border);
+    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.25);
+  }
+  .editor-wrap {
+    flex: 1;
+    min-height: 0;
+    background: var(--editor-bg);
+    overflow: auto;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.56;
+    font-variant-numeric: tabular-nums;
+    padding: 8px 0;
+  }
+  .code-line {
+    display: flex;
+    padding: 0 12px 0 0;
+    min-width: max-content;
+  }
+  .code-line.current { background: rgba(225, 29, 72, 0.08); }
+  .code-line.error-line { background: rgba(239, 68, 68, 0.13); }
+  .ln {
+    width: 36px;
+    padding-right: 10px;
+    text-align: right;
+    color: var(--text-muted);
+    opacity: 0.58;
+    user-select: none;
+    flex-shrink: 0;
+    border-right: 1px solid var(--border);
+    margin-right: 10px;
+  }
+  .code-line.current .ln { opacity: 1; color: var(--text); }
+  .code-text { white-space: pre; }
+  .tok-kw { color: #FB7185; }
+  .tok-str { color: #86EFAC; }
+  .tok-num { color: #FCD34D; }
+  .tok-type { color: #7DD3FC; }
+  .tok-fn { color: #E2E8F0; }
+  .tok-cmt { color: #64748B; font-style: italic; }
+  .tok-punc { color: #94A3B8; }
+  .tok-err { text-decoration: wavy underline #EF4444; text-underline-offset: 2px; }
+  .light-theme .tok-kw { color: #BE123C; }
+  .light-theme .tok-str { color: #15803D; }
+  .light-theme .tok-num { color: #B45309; }
+  .light-theme .tok-type { color: #0369A1; }
+  .light-theme .tok-fn { color: #0F172A; }
+  .light-theme .tok-cmt { color: #64748B; }
+  .light-theme .tok-punc { color: #475569; }
+
+  /* Floating Glass Bottom Panel */
+  .bottom-panel {
+    border-radius: 20px;
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    overflow: hidden;
+    transition: max-height 210ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .bottom-panel.collapsed .panel-content { display: none; }
+  .panel-tabs {
+    height: 34px;
+    display: flex;
+    align-items: center;
+    padding: 0 8px;
+    gap: 2px;
+    border-bottom: 1px solid rgba(var(--spec-rgb), 0.08);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .panel-tabs::-webkit-scrollbar { display: none; }
+  .panel-tab {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--text-muted);
+    font-size: 10px;
+    font-weight: 650;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .panel-tab.active {
+    color: var(--text);
+    background: rgba(var(--spec-rgb), 0.09);
+    border-color: rgba(var(--spec-rgb), 0.16);
+  }
+  .pill-count {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    padding: 1px 5px;
+    border-radius: 99px;
+    background: rgba(var(--spec-rgb), 0.08);
+    color: var(--text-muted);
+  }
+  .pill-count.err { background: rgba(239,68,68,0.2); color: #FCA5A5; }
+  .light-theme .pill-count.err { color: #B91C1C; }
+
+  .panel-content {
+    height: 112px;
+    overflow-y: auto;
+    padding: 6px;
+    font-size: 11.5px;
+  }
+  .panel-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 10px;
+    cursor: pointer;
+    min-width: 0;
+  }
+  .panel-item:hover { background: rgba(var(--spec-rgb), 0.07); }
+  .panel-badge {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    font-weight: 700;
+    padding: 2px 5px;
+    border-radius: 5px;
+    flex-shrink: 0;
+  }
+  .panel-badge.err { background: rgba(239,68,68,0.2); color: #EF4444; }
+  .panel-badge.info { background: rgba(56,189,248,0.18); color: var(--secondary); }
+  .panel-badge.log { background: rgba(34,197,94,0.18); color: var(--success); }
+  .panel-item-body { min-width: 0; flex: 1; }
+  .panel-item-main {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .panel-item-meta {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    color: var(--text-muted);
+    margin-top: 1px;
+  }
+
+  /* Tactile Floating Glass Accessory Bar */
+  .accessory-bar {
+    height: 40px;
+    border-radius: 999px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 7px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    flex-shrink: 0;
+  }
+  .accessory-bar::-webkit-scrollbar { display: none; }
+  .acc-key {
+    height: 28px;
+    min-width: 30px;
+    padding: 0 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(var(--spec-rgb), 0.12);
+    background: rgba(var(--spec-rgb), 0.06);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: transform 90ms, background 120ms, border-color 120ms;
+  }
+  .acc-key:active { transform: scale(0.92); background: var(--accent-soft); border-color: var(--accent); }
+  .acc-key.save {
+    background: rgba(225, 29, 72, 0.24);
+    border-color: rgba(225, 29, 72, 0.7);
+    color: #FFFFFF;
+  }
+  .light-theme .acc-key.save { color: #BE123C; background: rgba(225, 29, 72, 0.14); }
+
+  /* Floating Status Pill */
+  .ide-status {
+    height: 24px;
+    border-radius: 999px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 12px;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+  .ide-status .st-left, .ide-status .st-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    white-space: nowrap;
+  }
+  .st-dot {
+    width: 6px; height: 6px;
+    border-radius: 99px;
+    background: var(--success);
+    display: inline-block;
+  }
+  .st-dot.warn { background: var(--danger); }
+
+  /* Glass Section Sheet (Explorer / Extensions / Settings / Preview) */
+  .sheet {
+    flex: 1;
+    min-height: 0;
+    border-radius: 22px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .section-toolbar {
+    padding: 9px 11px;
+    border-bottom: 1px solid rgba(var(--spec-rgb), 0.08);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .toolbar-actions { display: flex; gap: 3px; align-items: center; flex-wrap: nowrap; }
+  .toolbar-btn {
+    padding: 4px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(var(--spec-rgb), 0.12);
+    background: rgba(var(--spec-rgb), 0.06);
+    color: var(--text-muted);
+    font-size: 10px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: transform 90ms;
+  }
+  .toolbar-btn:active { transform: scale(0.94); }
+  .toolbar-btn.active { border-color: var(--accent); color: var(--text); background: var(--accent-soft); }
+
+  .clipboard-bar {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 7px 11px;
+    background: var(--accent-soft);
+    border-bottom: 1px solid rgba(225, 29, 72, 0.5);
+    font-size: 11px;
+    font-family: var(--font-mono);
+    flex-shrink: 0;
+  }
+  .clipboard-bar.show { display: flex; }
+  .clip-actions { display: flex; gap: 4px; }
+  .btn-sm {
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(var(--spec-rgb), 0.14);
+    background: rgba(var(--spec-rgb), 0.08);
+    color: var(--text);
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 100ms;
+  }
+  .btn-sm:active { transform: scale(0.94); }
+  .btn-sm.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  .btn-sm.danger { border-color: rgba(239,68,68,0.6); color: var(--danger); }
+
+  .scroll-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 8px;
+  }
+  .tree-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 40px;
+    padding: 6px 9px;
+    border-radius: 12px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    min-width: 0;
+    transition: background 120ms;
+  }
+  .tree-row:hover { background: rgba(var(--spec-rgb), 0.06); }
+  .tree-row.selected { background: var(--accent-soft); border-color: rgba(225, 29, 72, 0.6); }
+  .tree-row .chk { width: 15px; height: 15px; accent-color: var(--accent); flex-shrink: 0; }
+  .ext-badge {
+    width: 34px;
+    text-align: center;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    font-weight: 700;
+    padding: 2px 0;
+    border-radius: 6px;
+    border: 1px solid rgba(var(--spec-rgb), 0.14);
+    background: rgba(var(--spec-rgb), 0.06);
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+  .ext-badge.dir { color: var(--secondary); border-color: rgba(56,189,248,0.35); }
+  .ext-badge.ext { color: var(--accent); border-color: rgba(225,29,72,0.45); background: var(--accent-soft); }
+  .ext-badge.js { color: #FBBF24; }
+  .ext-badge.html { color: #FB923C; }
+  .ext-badge.json { color: #4ADE80; }
+  .tree-name {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    font-family: var(--font-mono);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tree-size {
+    font-size: 9.5px;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  /* Preview Frame */
+  .preview-frame {
+    flex: 1;
+    min-height: 0;
+    margin: 8px;
+    border-radius: 16px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    background: #FFFFFF;
+    color: #0F172A;
+    border: 1px solid rgba(var(--spec-rgb), 0.16);
+  }
+  .preview-urlbar {
+    background: rgba(15, 23, 42, 0.9);
+    color: #CBD5E1;
+    padding: 6px 12px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    display: flex;
+    justify-content: space-between;
+  }
+  .preview-canvas { flex: 1; padding: 14px; overflow-y: auto; }
+  .preview-card { border: 1px solid #E2E8F0; border-radius: 12px; padding: 14px; background: #F8FAFC; }
+  .preview-card h3 { font-size: 14.5px; margin-bottom: 6px; color: #0F172A; }
+  .preview-card p { font-size: 12px; color: #475569; line-height: 1.5; margin-bottom: 10px; }
+  .preview-btn {
+    padding: 7px 12px;
+    border-radius: 999px;
+    border: none;
+    background: #E11D48;
+    color: #FFF;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  /* Glass Cards */
+  .card {
+    background: rgba(var(--spec-rgb), 0.05);
+    border: 1px solid rgba(var(--spec-rgb), 0.11);
+    border-top-color: rgba(var(--spec-rgb), 0.20);
+    border-radius: 16px;
+    padding: 12px;
+    margin-bottom: 8px;
+    min-width: 0;
+    box-shadow: inset 0 1px 0 rgba(var(--spec-rgb), 0.09);
+  }
+  .light-theme .card {
+    background: rgba(255, 255, 255, 0.65);
+    border-color: rgba(15, 23, 42, 0.08);
+    border-top-color: rgba(255, 255, 255, 0.9);
+  }
+  .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+  .card-title { font-size: 13px; font-weight: 650; color: var(--text); }
+  .card-sub { font-size: 10px; font-family: var(--font-mono); color: var(--text-muted); margin-top: 2px; }
+  .card-desc { font-size: 11.5px; color: var(--text-muted); line-height: 1.45; margin-bottom: 8px; }
+  .badge-row { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+  .chip {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid rgba(var(--spec-rgb), 0.14);
+    background: rgba(var(--spec-rgb), 0.06);
+    color: var(--text-muted);
+  }
+  .chip.accent { border-color: rgba(225, 29, 72, 0.55); background: var(--accent-soft); color: var(--accent); }
+  .chip.ok { border-color: rgba(34, 197, 94, 0.45); color: var(--success); }
+
+  /* Settings */
+  .set-heading {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    margin: 12px 4px 6px;
+  }
+  .set-heading:first-child { margin-top: 2px; }
+  .theme-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    width: 100%;
+  }
+  .theme-tile {
+    padding: 8px;
+    border-radius: 12px;
+    border: 1px solid rgba(var(--spec-rgb), 0.10);
+    background: rgba(var(--spec-rgb), 0.05);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+    min-width: 0;
+    text-align: left;
+    color: var(--text);
+    transition: transform 90ms, border-color 140ms;
+  }
+  .theme-tile:active { transform: scale(0.96); }
+  .theme-tile.active { border-color: var(--accent); background: var(--accent-soft); }
+  .swatch {
+    width: 20px; height: 20px;
+    border-radius: 6px;
+    border: 1px solid rgba(255,255,255,0.22);
+    flex-shrink: 0;
+    position: relative;
+  }
+  .swatch-dot { position: absolute; right: 2px; bottom: 2px; width: 7px; height: 7px; border-radius: 99px; }
+  .theme-tile span { font-size: 10.5px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+  .set-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 11px;
+    background: rgba(var(--spec-rgb), 0.05);
+    border: 1px solid rgba(var(--spec-rgb), 0.10);
+    border-radius: 14px;
+    margin-bottom: 6px;
+    min-width: 0;
+  }
+  .light-theme .set-row { background: rgba(255, 255, 255, 0.65); border-color: rgba(15, 23, 42, 0.08); }
+  .set-row-info { min-width: 0; flex: 1; }
+  .set-row-title { font-size: 12px; font-weight: 600; color: var(--text); }
+  .set-row-sub { font-size: 10px; color: var(--text-muted); margin-top: 1px; }
+  .toggle {
+    width: 38px; height: 22px;
+    border-radius: 999px;
+    background: rgba(var(--spec-rgb), 0.12);
+    border: 1px solid rgba(var(--spec-rgb), 0.14);
+    position: relative;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 140ms, border-color 140ms;
+  }
+  .toggle::after {
+    content: "";
+    position: absolute;
+    top: 2px; left: 2px;
+    width: 16px; height: 16px;
+    border-radius: 999px;
+    background: #FFFFFF;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.3);
+    transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .toggle.on { background: var(--accent); border-color: var(--accent); }
+  .toggle.on::after { transform: translateX(16px); }
+
+  /* Onboarding Hero Card */
+  .onboard-wrap {
+    flex: 1;
+    min-height: 0;
+    border-radius: 26px;
+    display: flex;
+    flex-direction: column;
+    padding: 20px 16px;
+    overflow-y: auto;
+  }
+  .onboard-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin-bottom: 18px; }
+  .step-bar { height: 3px; border-radius: 99px; background: rgba(var(--spec-rgb), 0.14); }
+  .step-bar.done { background: var(--accent); }
+  .onboard-foot { margin-top: auto; padding-top: 14px; display: flex; gap: 8px; justify-content: space-between; }
+
+  /* Floating Glass Command Palette / Modals */
+  .overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(4, 6, 10, 0.56);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    display: none;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 60px 12px 12px;
+    z-index: 20;
+  }
+  .overlay.show { display: flex; }
+  .palette {
+    width: 100%;
+    max-height: 440px;
+    border-radius: 26px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    animation: paletteIn 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  @keyframes paletteIn {
+    0% { opacity: 0; transform: translateY(-10px) scale(0.94); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .palette-input {
+    width: 100%;
+    border: none;
+    border-bottom: 1px solid rgba(var(--spec-rgb), 0.10);
+    background: rgba(var(--spec-rgb), 0.05);
+    color: var(--text);
+    padding: 14px 16px;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    outline: none;
+  }
+  .palette-list { overflow-y: auto; padding: 6px; max-height: 340px; }
+  .palette-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 12px;
+    border-radius: 12px;
+    cursor: pointer;
+    font-size: 12px;
+  }
+  .palette-item:hover { background: rgba(var(--spec-rgb), 0.09); }
+  .palette-cat { font-family: var(--font-mono); font-size: 9.5px; color: var(--text-muted); flex-shrink: 0; }
+
+  .toast {
+    position: absolute;
+    left: 16px; right: 16px; bottom: 40px;
+    padding: 9px 14px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-family: var(--font-mono);
+    color: var(--text);
+    display: none;
+    z-index: 30;
+    text-align: center;
+  }
+  .toast.show { display: block; animation: paletteIn 180ms ease-out; }
+  .hidden-file { opacity: 0.62; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="stage-bar">
+    <div class="stage-title">
+      <div class="stage-logo">
+        <svg width="20" height="20" viewBox="0 0 108 108">
+          <path d="M 21.5 51 L 38.5 34 L 40.5 34 L 40.5 43.5 L 31 53 L 31 55 L 40.5 64.5 L 40.5 74 L 38.5 74 L 21.5 57 Z" fill="#E11D48"/>
+          <path d="M 86.5 51 L 69.5 34 L 67.5 34 L 67.5 43.5 L 77 53 L 77 55 L 67.5 64.5 L 67.5 74 L 69.5 74 L 86.5 57 Z" fill="#E11D48"/>
+          <path d="M 57.2 26 L 59.2 24 L 65.3 24 L 50.8 82 L 48.8 84 L 42.7 84 Z" fill="#E2E8F0"/>
+        </svg>
+      </div>
+      <div>
+        <h1>Crimson Studio Code — Liquid Glass</h1>
+        <span>dev.cscode · Launcher: CS Code · 3-Tier Optical UI</span>
+      </div>
+    </div>
+    <div class="stage-controls">
+      <button class="stage-chip active" data-go="editor">Editor</button>
+      <button class="stage-chip" data-go="explorer">Explorer</button>
+      <button class="stage-chip" data-go="preview">Preview</button>
+      <button class="stage-chip" data-go="extensions">Extensions</button>
+      <button class="stage-chip" data-go="settings">Settings</button>
+      <button class="stage-chip" data-go="onboarding">Onboarding</button>
+      <button class="stage-chip" id="stagePaletteBtn">⌘P Palette</button>
+      <div class="seg-group" aria-label="Glass intensity">
+        <button class="seg-btn" data-glass="off">Off</button>
+        <button class="seg-btn active" data-glass="balanced">Balanced</button>
+        <button class="seg-btn" data-glass="high">High</button>
+      </div>
+      <div class="seg-group" aria-label="Viewport width">
+        <button class="seg-btn" data-vp="360">360</button>
+        <button class="seg-btn active" data-vp="390">390</button>
+        <button class="seg-btn" data-vp="412">412</button>
+      </div>
+      <select class="stage-select" id="stageThemeSelect" aria-label="Theme"></select>
+    </div>
+  </div>
+
+  <div class="phone" id="phone">
+    <!-- Subtle drifting ambient backdrop behind translucent chrome -->
+    <div class="ambient-layer" aria-hidden="true">
+      <div class="pool pool-a"></div>
+      <div class="pool pool-b"></div>
+      <div class="pool pool-c"></div>
+    </div>
+
+    <div class="phone-chrome">
+      <div class="status-android">
+        <span>12:12</span>
+        <span id="vpReadout">390×800 · 120Hz</span>
+      </div>
+
+      <!-- Detached Floating Glass Pill Top Bar -->
+      <div class="topbar-wrap">
+        <div class="topbar g-reg">
+          <div class="topbar-left">
+            <button class="icon-btn" id="btnExplorer" title="Explorer">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 6h6l2 2h10v10H3z"/></svg>
+            </button>
+            <div class="workspace-label">
+              <div class="ws-name" id="topTitle">my-web-app</div>
+              <div class="ws-sub" id="topSub">dev.cscode · SAF</div>
+            </div>
+          </div>
+          <div class="topbar-right">
+            <button class="icon-btn" id="btnPreview" title="Offline Live Preview">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+            <button class="icon-btn" id="btnPalette" title="Command Palette (Ctrl+Shift+P)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+            </button>
+            <button class="icon-btn" id="btnExtensions" title="Extensions (.csext)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><path d="M17 13v8M13 17h8"/></svg>
+            </button>
+            <button class="icon-btn" id="btnSettings" title="Settings">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09a1.65 1.65 0 00-1-1.51 1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09a1.65 1.65 0 001.51-1 1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9c0 .66.39 1.26 1 1.51.16.07.33.1.51.1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="phone-body">
+        <!-- 1. EDITOR SCREEN -->
+        <section class="screen active" id="screen-editor">
+          <div class="tabs-strip g-thin" id="tabsBar">
+            <div class="tab-pill-bg" id="tabPillBg"></div>
+          </div>
+
+          <div class="editor-shell">
+            <div class="editor-wrap" id="editorViewport"></div>
+          </div>
+
+          <div class="bottom-panel g-reg" id="bottomPanel">
+            <div class="panel-tabs">
+              <button class="panel-tab active" data-panel="problems">Problems <span class="pill-count err">1</span></button>
+              <button class="panel-tab" data-panel="search">Search <span class="pill-count">3</span></button>
+              <button class="panel-tab" data-panel="console">Console <span class="pill-count" id="consoleCount">2</span></button>
+              <button class="panel-tab" id="panelPreviewJump">Preview ↗</button>
+              <button class="panel-tab" id="panelToggleBtn" style="margin-left:auto;">▾</button>
+            </div>
+            <div class="panel-content" id="panelContent"></div>
+          </div>
+
+          <div class="accessory-bar g-thin" id="accessoryBar"></div>
+
+          <div class="ide-status g-thin">
+            <div class="st-left">
+              <span class="st-dot warn" id="statusDot"></span>
+              <span id="statusPos">Ln 4, Col 15</span>
+              <span id="statusEol">LF</span>
+              <span>UTF-8</span>
+            </div>
+            <div class="st-right">
+              <span id="statusLang">JSON</span>
+              <span id="statusDiag">1 err</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. EXPLORER SCREEN -->
+        <section class="screen" id="screen-explorer">
+          <div class="sheet g-reg">
+            <div class="section-toolbar">
+              <div style="font-size:12px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">my-web-app/</div>
+              <div class="toolbar-actions">
+                <button class="toolbar-btn" id="expNewFile">+File</button>
+                <button class="toolbar-btn" id="expNewDir">+Dir</button>
+                <button class="toolbar-btn" id="expToggleHidden">.*</button>
+                <button class="toolbar-btn" id="expCollapse">Collapse</button>
+                <button class="toolbar-btn" id="expRefresh">↻</button>
+              </div>
+            </div>
+            <div class="clipboard-bar" id="clipboardBar">
+              <span id="clipboardLabel">0 selected</span>
+              <div class="clip-actions">
+                <button class="btn-sm" id="clipCut">Cut</button>
+                <button class="btn-sm" id="clipCopy">Copy</button>
+                <button class="btn-sm primary" id="clipPaste" style="display:none;">Paste</button>
+                <button class="btn-sm" id="clipRename">Rename</button>
+                <button class="btn-sm danger" id="clipDelete">Del</button>
+              </div>
+            </div>
+            <div class="scroll-list" id="explorerList"></div>
+          </div>
+        </section>
+
+        <!-- 3. OFFLINE LIVE PREVIEW -->
+        <section class="screen" id="screen-preview">
+          <div class="sheet g-reg">
+            <div class="section-toolbar">
+              <span style="font-size:12px;font-weight:650;">Offline Web Preview</span>
+              <div class="toolbar-actions">
+                <span class="chip ok">Sandboxed · 0 net</span>
+                <button class="toolbar-btn" id="previewReload">Reload</button>
+              </div>
+            </div>
+            <div class="preview-frame">
+              <div class="preview-urlbar">
+                <span>local://workspace/index.html</span>
+                <span>WebView</span>
+              </div>
+              <div class="preview-canvas">
+                <div class="preview-card">
+                  <h3>Crimson Studio Web Demo</h3>
+                  <p>Served from local workspace storage with cross-file access locked down and zero internet requirement.</p>
+                  <button class="preview-btn" id="previewClickTest">Run JS Handler</button>
+                  <div id="previewCounter" style="margin-top:10px;font-family:var(--font-mono);font-size:11px;color:#334155;">clicks = 0</div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="bottom-panel g-thin">
+            <div class="panel-tabs">
+              <span class="panel-tab active">JS Console</span>
+              <button class="panel-tab" id="clearPreviewLogs" style="margin-left:auto;">Clear</button>
+            </div>
+            <div class="panel-content" id="previewConsole" style="height:102px;"></div>
+          </div>
+        </section>
+
+        <!-- 4. EXTENSIONS SCREEN (Dedicated) -->
+        <section class="screen" id="screen-extensions">
+          <div class="sheet g-reg">
+            <div class="section-toolbar">
+              <span style="font-size:12px;font-weight:650;">Extensions (.csext)</span>
+              <button class="btn-sm primary" id="btnInstallExt">Install .csext</button>
+            </div>
+            <div class="scroll-list" id="extensionsList"></div>
+          </div>
+        </section>
+
+        <!-- 5. SETTINGS SCREEN (Always separate, reached via gear icon) -->
+        <section class="screen" id="screen-settings">
+          <div class="sheet g-reg">
+            <div class="section-toolbar">
+              <span style="font-size:12px;font-weight:650;">Settings</span>
+              <button class="toolbar-btn" id="settingsBackBtn">Back to Editor</button>
+            </div>
+            <div class="scroll-list" id="settingsList"></div>
+          </div>
+        </section>
+
+        <!-- 6. 4-STEP ONBOARDING -->
+        <section class="screen" id="screen-onboarding">
+          <div class="onboard-wrap g-elev" id="onboardingWrap"></div>
+        </section>
+
+        <!-- Floating Glass Command Palette -->
+        <div class="overlay" id="paletteOverlay">
+          <div class="palette g-elev">
+            <input class="palette-input" id="paletteInput" placeholder="> Command, file, theme, or .csext hook..." />
+            <div class="palette-list" id="paletteList"></div>
+          </div>
+        </div>
+
+        <!-- Floating Glass Modal -->
+        <div class="overlay" id="modalOverlay">
+          <div class="palette g-elev" style="padding:16px;">
+            <div style="font-size:14px;font-weight:650;margin-bottom:8px;" id="modalTitle">Modal</div>
+            <div id="modalBody" style="font-size:12px;color:var(--text-muted);line-height:1.5;"></div>
+            <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:14px;" id="modalActions"></div>
+          </div>
+        </div>
+
+        <div class="toast g-elev" id="toast"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const THEMES = {
+  cs_dark: { name: "CS Dark", isDark: true, bg: "#090B10", surface: "#11141C", editorBg: "#0B0D13", border: "#262D3C", text: "#F0F3F8", textMuted: "#949DB2", accent: "#E11D48", accentSoft: "rgba(225,29,72,0.18)", poolA: "#E11D48", poolB: "#312E81", poolC: "#0F172A", glassRgb: "18, 22, 32", specRgb: "255, 255, 255", poolOp: 0.34 },
+  crimson_dark: { name: "Crimson Dark", isDark: true, bg: "#09090D", surface: "#13131A", editorBg: "#0C0C11", border: "#262632", text: "#F4F4F6", textMuted: "#9B9BAA", accent: "#E11D48", accentSoft: "rgba(225,29,72,0.18)", poolA: "#E11D48", poolB: "#7F1D1D", poolC: "#18181B", glassRgb: "20, 20, 27", specRgb: "255, 228, 230", poolOp: 0.32 },
+  crimson_light: { name: "Crimson Light", isDark: false, bg: "#F4F1EE", surface: "#FFFFFF", editorBg: "#FCFBFA", border: "#DDD7D0", text: "#121216", textMuted: "#5D5A63", accent: "#BE123C", accentSoft: "rgba(190,18,60,0.12)", poolA: "#FDA4AF", poolB: "#CBD5E1", poolC: "#FEE2E2", glassRgb: "255, 255, 255", specRgb: "255, 255, 255", poolOp: 0.65 },
+  crimson_amoled: { name: "Crimson AMOLED", isDark: true, bg: "#000000", surface: "#0B0B0F", editorBg: "#000000", border: "#24242E", text: "#F8F8FA", textMuted: "#9494A3", accent: "#EF4444", accentSoft: "rgba(239,68,68,0.18)", poolA: "#991B1B", poolB: "#1F1218", poolC: "#09090B", glassRgb: "12, 12, 16", specRgb: "254, 202, 202", poolOp: 0.28 },
+  hutao_dark: { name: "Hu Tao Dark", isDark: true, bg: "#110B0C", surface: "#1C1315", editorBg: "#130D0E", border: "#3A282B", text: "#FAF2EE", textMuted: "#B89D99", accent: "#E03A2E", accentSoft: "rgba(224,58,46,0.18)", poolA: "#DC2626", poolB: "#92400E", poolC: "#2A1215", glassRgb: "30, 20, 22", specRgb: "253, 230, 138", poolOp: 0.36 },
+  hutao_light: { name: "Hu Tao Light", isDark: false, bg: "#F9F3EC", surface: "#FFFFFF", editorBg: "#FCF9F5", border: "#E3D6CB", text: "#2B1B18", textMuted: "#785D57", accent: "#C82820", accentSoft: "rgba(200,40,32,0.12)", poolA: "#FCA5A5", poolB: "#FDE68A", poolC: "#F5E6DC", glassRgb: "255, 251, 247", specRgb: "255, 255, 255", poolOp: 0.62 },
+  skirk_dark: { name: "Skirk Abyssal Dark", isDark: true, bg: "#070812", surface: "#101222", editorBg: "#090B17", border: "#262B4A", text: "#EEF2FF", textMuted: "#949EC4", accent: "#8B5CF6", accentSoft: "rgba(139,92,246,0.20)", poolA: "#7C3AED", poolB: "#0284C7", poolC: "#1E1B4B", glassRgb: "17, 20, 40", specRgb: "224, 231, 255", poolOp: 0.40 },
+  artoria_light: { name: "Artoria Royal Light", isDark: false, bg: "#F2F6FC", surface: "#FFFFFF", editorBg: "#FAFCFF", border: "#D4DCE8", text: "#111827", textMuted: "#556072", accent: "#1D4ED8", accentSoft: "rgba(29,78,216,0.12)", poolA: "#93C5FD", poolB: "#FDE68A", poolC: "#DBEAFE", glassRgb: "248, 250, 255", specRgb: "255, 255, 255", poolOp: 0.68 },
+  artoria_alter_dark: { name: "Artoria Alter Dark", isDark: true, bg: "#0B0B10", surface: "#16161F", editorBg: "#0D0D14", border: "#31313F", text: "#F3F4F6", textMuted: "#9C9CAF", accent: "#BE185D", accentSoft: "rgba(190,24,93,0.20)", poolA: "#BE185D", poolB: "#854D0E", poolC: "#18181B", glassRgb: "22, 22, 32", specRgb: "252, 231, 243", poolOp: 0.34 },
+  star_platinum_dark: { name: "Star Platinum Dark", isDark: true, bg: "#090A13", surface: "#141526", editorBg: "#0B0C18", border: "#2D2F4D", text: "#F3F1FA", textMuted: "#9E9BBA", accent: "#7C3AED", accentSoft: "rgba(124,58,237,0.20)", poolA: "#6D28D9", poolB: "#A16207", poolC: "#1E1B4B", glassRgb: "21, 22, 42", specRgb: "237, 233, 254", poolOp: 0.36 },
+  golden_wind_light: { name: "Golden Wind Light", isDark: false, bg: "#F9F6EE", surface: "#FFFFFF", editorBg: "#FCFAF5", border: "#E1D9C8", text: "#231E17", textMuted: "#6F6556", accent: "#B45309", accentSoft: "rgba(180,83,9,0.12)", poolA: "#FCD34D", poolB: "#FDA4AF", poolC: "#FEF3C7", glassRgb: "255, 252, 245", specRgb: "255, 255, 255", poolOp: 0.65 }
+};
+
+let state = {
+  theme: "cs_dark",
+  glass: "balanced",
+  vpWidth: 390,
+  scrim: 34,
+  screen: "editor",
+  activeTab: "config.json",
+  activePanel: "problems",
+  panelCollapsed: false,
+  showHidden: false,
+  followSystem: false,
+  wasmEnabled: true,
+  onboardingStep: 1,
+  termsAccepted: false,
+  previewClicks: 0,
+  clipboard: null,
+  selected: new Set(),
+  tabs: [
+    { name: "config.json", modified: true, lang: "JSON", eol: "LF" },
+    { name: "index.html", modified: false, lang: "HTML", eol: "LF" },
+    { name: "app.js", modified: false, lang: "JS", eol: "LF" },
+    { name: "README.md", modified: false, lang: "MD", eol: "LF" }
+  ],
+  files: [
+    { id: "src", name: "src/", kind: "DIR", size: "—", hidden: false },
+    { id: "index.html", name: "index.html", kind: "HTML", size: "1.4 KiB", hidden: false },
+    { id: "app.js", name: "app.js", kind: "JS", size: "892 B", hidden: false },
+    { id: "config.json", name: "config.json", kind: "JSON", size: "348 B", hidden: false },
+    { id: "README.md", name: "README.md", kind: "MD", size: "610 B", hidden: false },
+    { id: "json-tools-ext.csext", name: "json-tools-ext.csext", kind: "EXT", size: "9.8 KiB", hidden: false },
+    { id: ".gitignore", name: ".gitignore", kind: "CFG", size: "112 B", hidden: true }
+  ],
+  logs: [
+    { level: "log", text: "[preview] loaded local://workspace/index.html", time: "12:12:01" },
+    { level: "info", text: "[wasm] json-tools-ext verified (no-simd128, 0 imports)", time: "12:12:02" }
+  ],
+  extensions: [
+    { id: "dev.cscode.json-tools", name: "JSON Tools", version: "0.1.0", enabled: true, runtime: "Blood → wasm32", perms: ["document:read", "document:format", "document:lint"], size: "9.8 KiB", mem: "16 MiB" },
+    { id: "dev.cscode.mcfunction", name: "MCFunction Syntax", version: "0.1.0", enabled: true, runtime: "TextMate grammar", perms: ["grammar:register"], size: "4.1 KiB", mem: "0 MiB" }
+  ],
+  settings: {
+    fontSize: 13,
+    tabSize: 2,
+    insertSpaces: true,
+    wordWrap: false,
+    lineNumbers: true,
+    autoSave: false,
+    formatOnSave: true,
+    brackets: true,
+    accessoryBar: true,
+    respectGitignore: true,
+    confirmDelete: true,
+    respectBatterySaver: true
+  }
+};
+
+const CODE_BUFFERS = {
+  "config.json": [
+    { ln: 1, html: '<span class="tok-punc">{</span>' },
+    { ln: 2, html: '  <span class="tok-type">"name"</span><span class="tok-punc">:</span> <span class="tok-str">"my-web-app"</span><span class="tok-punc">,</span>' },
+    { ln: 3, html: '  <span class="tok-type">"glass"</span><span class="tok-punc">:</span> <span class="tok-str">"balanced"</span><span class="tok-punc">,</span>' },
+    { ln: 4, html: '  <span class="tok-type">"tabSize"</span><span class="tok-punc">:</span> <span class="tok-num">2</span><span class="tok-err">,</span>', err: true, cur: true },
+    { ln: 5, html: '<span class="tok-punc">}</span>' }
+  ],
+  "index.html": [
+    { ln: 1, html: '<span class="tok-punc">&lt;!DOCTYPE</span> <span class="tok-kw">html</span><span class="tok-punc">&gt;</span>' },
+    { ln: 2, html: '<span class="tok-punc">&lt;</span><span class="tok-kw">section</span> <span class="tok-type">class</span>=<span class="tok-str">"card"</span><span class="tok-punc">&gt;</span>' },
+    { ln: 3, html: '  <span class="tok-punc">&lt;</span><span class="tok-kw">h3</span><span class="tok-punc">&gt;</span>Crimson Studio Web Demo<span class="tok-punc">&lt;/</span><span class="tok-kw">h3</span><span class="tok-punc">&gt;</span>', cur: true },
+    { ln: 4, html: '  <span class="tok-punc">&lt;</span><span class="tok-kw">button</span> <span class="tok-type">id</span>=<span class="tok-str">"run"</span><span class="tok-punc">&gt;</span>Run JS<span class="tok-punc">&lt;/</span><span class="tok-kw">button</span><span class="tok-punc">&gt;</span>' },
+    { ln: 5, html: '<span class="tok-punc">&lt;/</span><span class="tok-kw">section</span><span class="tok-punc">&gt;</span>' }
+  ],
+  "app.js": [
+    { ln: 1, html: '<span class="tok-cmt">// Offline WebView live preview handler</span>' },
+    { ln: 2, html: '<span class="tok-kw">let</span> count <span class="tok-punc">=</span> <span class="tok-num">0</span>' },
+    { ln: 3, html: 'document.<span class="tok-fn">getElementById</span>(<span class="tok-str">"run"</span>).<span class="tok-fn">onclick</span> <span class="tok-punc">=</span> () <span class="tok-kw">=&gt;</span> {' },
+    { ln: 4, html: '  console.<span class="tok-fn">log</span>(<span class="tok-str">"clicks ="</span>, ++count)', cur: true },
+    { ln: 5, html: '}' }
+  ],
+  "README.md": [
+    { ln: 1, html: '<span class="tok-kw"># Crimson Studio Code</span>' },
+    { ln: 2, html: '' },
+    { ln: 3, html: 'Sacred high-contrast code canvas inside', cur: true },
+    { ln: 4, html: '3-tier <span class="tok-type">Liquid Glass</span> chrome (Haze 1.7.2).' },
+    { ln: 5, html: 'Plugins: <span class="tok-str">.csext</span> (Blood → wasm32).' }
+  ]
+};
+
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(window._t);
+  window._t = setTimeout(() => el.classList.remove("show"), 2000);
+}
+
+function applyGlass(level) {
+  state.glass = level;
+  const t = THEMES[state.theme] || THEMES.cs_dark;
+  const r = document.documentElement.style;
+  document.getElementById("phone").classList.toggle("glass-off", level === "off");
+  document.querySelectorAll("[data-glass]").forEach(b => b.classList.toggle("active", b.dataset.glass === level));
+
+  if (level === "high") {
+    r.setProperty("--blur-thin", "22px");
+    r.setProperty("--blur-reg", "28px");
+    r.setProperty("--blur-elev", "36px");
+    r.setProperty("--alpha-thin", t.isDark ? "0.42" : "0.54");
+    r.setProperty("--alpha-reg", t.isDark ? "0.52" : "0.62");
+    r.setProperty("--alpha-elev", t.isDark ? "0.66" : "0.72");
+    r.setProperty("--rim-thin", t.isDark ? "0.28" : "0.82");
+    r.setProperty("--rim-reg", t.isDark ? "0.32" : "0.88");
+    r.setProperty("--rim-elev", t.isDark ? "0.40" : "0.94");
+    r.setProperty("--sheen-a", t.isDark ? "0.14" : "0.28");
+  } else if (level === "off") {
+    r.setProperty("--blur-thin", "0px");
+    r.setProperty("--blur-reg", "0px");
+    r.setProperty("--blur-elev", "0px");
+    r.setProperty("--alpha-thin", "0.98");
+    r.setProperty("--alpha-reg", "0.98");
+    r.setProperty("--alpha-elev", "0.99");
+    r.setProperty("--sheen-a", "0");
+  } else {
+    r.setProperty("--blur-thin", "14px");
+    r.setProperty("--blur-reg", "18px");
+    r.setProperty("--blur-elev", "24px");
+    r.setProperty("--alpha-thin", t.isDark ? "0.56" : "0.68");
+    r.setProperty("--alpha-reg", t.isDark ? "0.66" : "0.76");
+    r.setProperty("--alpha-elev", t.isDark ? "0.78" : "0.84");
+    r.setProperty("--rim-thin", t.isDark ? "0.22" : "0.72");
+    r.setProperty("--rim-reg", t.isDark ? "0.26" : "0.80");
+    r.setProperty("--rim-elev", t.isDark ? "0.34" : "0.90");
+    r.setProperty("--sheen-a", t.isDark ? "0.10" : "0.22");
+  }
+  if (state.screen === "settings") renderSettings();
+}
+
+function applyTheme(id) {
+  const t = THEMES[id] || THEMES.cs_dark;
+  state.theme = id;
+  const r = document.documentElement.style;
+  r.setProperty("--bg", t.bg);
+  r.setProperty("--surface", t.surface);
+  r.setProperty("--editor-bg", t.editorBg);
+  r.setProperty("--border", t.border);
+  r.setProperty("--text", t.text);
+  r.setProperty("--text-muted", t.textMuted);
+  r.setProperty("--accent", t.accent);
+  r.setProperty("--accent-soft", t.accentSoft);
+  r.setProperty("--pool-a", t.poolA);
+  r.setProperty("--pool-b", t.poolB);
+  r.setProperty("--pool-c", t.poolC);
+  r.setProperty("--pool-opacity", (t.poolOp * (state.scrim / 34)).toFixed(2));
+  r.setProperty("--glass-rgb", t.glassRgb);
+  r.setProperty("--spec-rgb", t.specRgb);
+  document.getElementById("phone").classList.toggle("light-theme", !t.isDark);
+  document.getElementById("stageThemeSelect").value = id;
+  applyGlass(state.glass);
+  if (state.screen === "onboarding") renderOnboarding();
+  if (state.screen === "settings") renderSettings();
+}
+
+function setViewport(w) {
+  state.vpWidth = w;
+  document.getElementById("phone").style.width = w + "px";
+  document.getElementById("vpReadout").textContent = `${w}×800 · 120Hz`;
+  document.querySelectorAll("[data-vp]").forEach(b => b.classList.toggle("active", Number(b.dataset.vp) === w));
+  requestAnimationFrame(moveTabIndicator);
+}
+
+function goScreen(name) {
+  state.screen = name;
+  document.querySelectorAll(".screen").forEach(s => s.classList.toggle("active", s.id === "screen-" + name));
+  document.querySelectorAll(".stage-chip[data-go]").forEach(c => c.classList.toggle("active", c.dataset.go === name));
+  document.getElementById("btnExplorer").classList.toggle("active", name === "explorer");
+  document.getElementById("btnPreview").classList.toggle("active", name === "preview");
+  document.getElementById("btnExtensions").classList.toggle("active", name === "extensions");
+  document.getElementById("btnSettings").classList.toggle("active", name === "settings");
+  const titles = {
+    editor: ["my-web-app", "dev.cscode · SAF"],
+    explorer: ["Explorer", state.files.length + " items"],
+    preview: ["Live Preview", "Sandboxed local WebView"],
+    extensions: ["Extensions", state.extensions.length + " installed"],
+    settings: ["Settings", "Crimson Liquid Glass"],
+    onboarding: ["Setup", "Step " + state.onboardingStep + " of 4"]
+  };
+  document.getElementById("topTitle").textContent = titles[name][0];
+  document.getElementById("topSub").textContent = titles[name][1];
+  if (name === "onboarding") renderOnboarding();
+  if (name === "explorer") renderExplorer();
+  if (name === "extensions") renderExtensions();
+  if (name === "settings") renderSettings();
+  if (name === "preview") renderPreviewConsole();
+  if (name === "editor") requestAnimationFrame(moveTabIndicator);
+}
+
+function moveTabIndicator() {
+  const pill = document.getElementById("tabPillBg");
+  const active = document.querySelector(".tab.active");
+  if (!pill || !active) return;
+  pill.style.left = active.offsetLeft + "px";
+  pill.style.width = active.offsetWidth + "px";
+}
+
+function renderTabs() {
+  const bar = document.getElementById("tabsBar");
+  bar.innerHTML = `<div class="tab-pill-bg" id="tabPillBg"></div>` + state.tabs.map(t => `
+    <div class="tab ${t.name === state.activeTab ? "active" : ""}" data-tab="${t.name}">
+      ${t.modified ? '<span class="tab-dot"></span>' : ''}
+      <span>${t.name}</span>
+      <span class="tab-close" data-close="${t.name}">×</span>
+    </div>`).join("");
+  bar.querySelectorAll(".tab").forEach(el => {
+    el.onclick = (e) => {
+      const cls = e.target.dataset.close;
+      if (cls) {
+        if (state.tabs.length > 1) {
+          state.tabs = state.tabs.filter(x => x.name !== cls);
+          if (state.activeTab === cls) state.activeTab = state.tabs[0].name;
+          renderTabs(); renderEditor();
+        }
+        return;
+      }
+      state.activeTab = el.dataset.tab;
+      renderTabs(); renderEditor();
+    };
+  });
+  requestAnimationFrame(moveTabIndicator);
+}
+
+function renderEditor() {
+  const vp = document.getElementById("editorViewport");
+  const lines = CODE_BUFFERS[state.activeTab] || CODE_BUFFERS["config.json"];
+  vp.style.fontSize = state.settings.fontSize + "px";
+  vp.innerHTML = lines.map(l => `
+    <div class="code-line ${l.cur ? "current" : ""} ${l.err ? "error-line" : ""}">
+      ${state.settings.lineNumbers ? `<span class="ln">${l.ln}</span>` : ""}
+      <span class="code-text">${l.html || " "}</span>
+    </div>`).join("");
+  const tab = state.tabs.find(t => t.name === state.activeTab) || state.tabs[0];
+  document.getElementById("statusLang").textContent = tab.lang;
+  document.getElementById("statusEol").textContent = tab.eol;
+  const hasErr = tab.name === "config.json";
+  document.getElementById("statusDiag").textContent = hasErr ? "1 err" : "0 err";
+  document.getElementById("statusDot").classList.toggle("warn", hasErr);
+  document.getElementById("statusPos").textContent = hasErr ? "Ln 4, Col 15" : "Ln 3, Col 1";
+  document.getElementById("accessoryBar").style.display = state.settings.accessoryBar ? "flex" : "none";
+}
+
+function renderPanel() {
+  const el = document.getElementById("panelContent");
+  document.querySelectorAll(".panel-tab[data-panel]").forEach(b => b.classList.toggle("active", b.dataset.panel === state.activePanel));
+  document.getElementById("consoleCount").textContent = state.logs.length;
+  if (state.activePanel === "problems") {
+    el.innerHTML = `
+      <div class="panel-item" id="jumpErr">
+        <span class="panel-badge err">ERR</span>
+        <div class="panel-item-body">
+          <div class="panel-item-main">trailing comma before '}'</div>
+          <div class="panel-item-meta">config.json:4:15 · cscode-core JSON</div>
+        </div>
+      </div>`;
+    document.getElementById("jumpErr").onclick = () => { state.activeTab = "config.json"; renderTabs(); renderEditor(); toast("Jumped to config.json:4:15"); };
+  } else if (state.activePanel === "search") {
+    const hits = [
+      { file: "config.json", pos: "2:12", text: '"name": "my-web-app"' },
+      { file: "index.html", pos: "3:7", text: "<h3>Crimson Studio Web Demo</h3>" },
+      { file: "README.md", pos: "4:10", text: "3-tier Liquid Glass chrome" }
+    ];
+    el.innerHTML = hits.map(h => `
+      <div class="panel-item" data-sfile="${h.file}">
+        <span class="panel-badge info">HIT</span>
+        <div class="panel-item-body">
+          <div class="panel-item-main">${h.text}</div>
+          <div class="panel-item-meta">${h.file}:${h.pos} · literal / regex</div>
+        </div>
+      </div>`).join("");
+    el.querySelectorAll("[data-sfile]").forEach(r => { r.onclick = () => { state.activeTab = r.dataset.sfile; renderTabs(); renderEditor(); toast("Opened " + r.dataset.sfile); }; });
+  } else {
+    el.innerHTML = state.logs.map(l => `
+      <div class="panel-item">
+        <span class="panel-badge ${l.level === "log" ? "log" : "info"}">${l.level.toUpperCase()}</span>
+        <div class="panel-item-body">
+          <div class="panel-item-main">${l.text}</div>
+          <div class="panel-item-meta">${l.time}</div>
+        </div>
+      </div>`).join("");
+  }
+}
+
+function renderAccessoryBar() {
+  const keys = ["Tab", "{ }", "( )", "[ ]", ";", ":", '"', "'", "=", "< >", "/", "\\", "←", "→", "Undo", "Redo", "Save"];
+  const bar = document.getElementById("accessoryBar");
+  bar.innerHTML = keys.map(k => `<button class="acc-key ${k === "Save" ? "save" : ""}" data-key="${k}">${k}</button>`).join("");
+  bar.querySelectorAll(".acc-key").forEach(btn => {
+    btn.onclick = () => {
+      const k = btn.dataset.key;
+      if (k === "Save") {
+        const t = state.tabs.find(x => x.name === state.activeTab);
+        if (t) t.modified = false;
+        renderTabs();
+        toast("Atomic save: " + state.activeTab);
+      } else toast("Key: " + k);
+    };
+  });
+}
+
+function renderExplorer() {
+  const list = document.getElementById("explorerList");
+  const visible = state.files.filter(f => state.showHidden || !f.hidden);
+  document.getElementById("expToggleHidden").classList.toggle("active", state.showHidden);
+  const clipBar = document.getElementById("clipboardBar");
+  clipBar.classList.toggle("show", state.selected.size > 0 || state.clipboard !== null);
+  document.getElementById("clipboardLabel").textContent = state.clipboard
+    ? `${state.clipboard.mode.toUpperCase()} (${state.clipboard.ids.length})`
+    : `${state.selected.size} selected`;
+  document.getElementById("clipPaste").style.display = state.clipboard ? "inline-block" : "none";
+  document.getElementById("clipRename").style.display = state.selected.size === 1 ? "inline-block" : "none";
+
+  list.innerHTML = visible.map(f => {
+    const cls = f.kind === "DIR" ? "dir" : f.kind === "EXT" ? "ext" : f.kind === "JS" ? "js" : f.kind === "HTML" ? "html" : f.kind === "JSON" ? "json" : "";
+    return `
+      <div class="tree-row ${state.selected.has(f.id) ? "selected" : ""} ${f.hidden ? "hidden-file" : ""}" data-fid="${f.id}">
+        <input class="chk" type="checkbox" ${state.selected.has(f.id) ? "checked" : ""} data-chk="${f.id}" />
+        <span class="ext-badge ${cls}">${f.kind}</span>
+        <span class="tree-name">${f.name}</span>
+        <span class="tree-size">${f.size}</span>
+      </div>`;
+  }).join("");
+  list.querySelectorAll(".tree-row").forEach(row => {
+    row.onclick = (e) => {
+      const id = row.dataset.fid;
+      if (e.target.dataset.chk) {
+        if (state.selected.has(id)) state.selected.delete(id); else state.selected.add(id);
+        renderExplorer(); return;
+      }
+      const f = state.files.find(x => x.id === id);
+      if (f && f.kind === "EXT") { goScreen("extensions"); toast("Inspecting " + f.name); return; }
+      if (f && f.kind !== "DIR") {
+        if (!state.tabs.find(t => t.name === f.name)) state.tabs.push({ name: f.name, modified: false, lang: f.kind, eol: "LF" });
+        state.activeTab = f.name;
+        renderTabs(); renderEditor(); goScreen("editor");
+      }
+    };
+  });
+}
+
+function renderPreviewConsole() {
+  document.getElementById("previewConsole").innerHTML = state.logs.map(l => `
+    <div class="panel-item">
+      <span class="panel-badge ${l.level === "log" ? "log" : "info"}">${l.level.toUpperCase()}</span>
+      <div class="panel-item-body">
+        <div class="panel-item-main">${l.text}</div>
+        <div class="panel-item-meta">${l.time}</div>
+      </div>
+    </div>`).join("");
+}
+
+function renderExtensions() {
+  const el = document.getElementById("extensionsList");
+  el.innerHTML = state.extensions.map(ext => `
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="card-title">${ext.name}</div>
+          <div class="card-sub">${ext.id} · v${ext.version} · ${ext.size}</div>
+        </div>
+        <div class="toggle ${ext.enabled ? "on" : ""}" data-ext-toggle="${ext.id}"></div>
+      </div>
+      <div class="badge-row">
+        <span class="chip accent">${ext.runtime}</span>
+        <span class="chip">cap ${ext.mem}</span>
+        ${ext.perms.map(p => `<span class="chip">${p}</span>`).join("")}
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="btn-sm" data-ext-inspect="${ext.id}">Manifest</button>
+        <button class="btn-sm" data-ext-reload="${ext.id}">Reload</button>
+        <button class="btn-sm danger" data-ext-remove="${ext.id}">Uninstall</button>
+      </div>
+    </div>`).join("");
+  el.querySelectorAll("[data-ext-toggle]").forEach(t => {
+    t.onclick = () => { const x = state.extensions.find(e => e.id === t.dataset.extToggle); x.enabled = !x.enabled; renderExtensions(); toast(`${x.name} ${x.enabled ? "enabled" : "disabled"}`); };
+  });
+  el.querySelectorAll("[data-ext-inspect]").forEach(b => {
+    b.onclick = () => {
+      const x = state.extensions.find(e => e.id === b.dataset.extInspect);
+      openModal("manifest.json — " + x.name,
+        `<pre style="font-family:var(--font-mono);font-size:10.5px;white-space:pre-wrap;color:var(--text);">${JSON.stringify({ id: x.id, version: x.version, apiVersion: 1, runtime: x.runtime, permissions: x.perms, zipSlipCheck: "passed" }, null, 2)}</pre>`,
+        [{ label: "Close", cls: "primary", onClick: closeModal }]);
+    };
+  });
+  el.querySelectorAll("[data-ext-reload]").forEach(b => b.onclick = () => toast("Reloaded WASM module"));
+  el.querySelectorAll("[data-ext-remove]").forEach(b => {
+    b.onclick = () => { const id = b.dataset.extRemove; state.extensions = state.extensions.filter(e => e.id !== id); renderExtensions(); toast("Uninstalled " + id); };
+  });
+}
+
+function toggleRow(key, title, sub) {
+  return `
+    <div class="set-row">
+      <div class="set-row-info"><div class="set-row-title">${title}</div><div class="set-row-sub">${sub}</div></div>
+      <div class="toggle ${state.settings[key] ? "on" : ""}" data-skey="${key}"></div>
+    </div>`;
+}
+
+function renderSettings() {
+  const el = document.getElementById("settingsList");
+  const tiles = Object.entries(THEMES).map(([id, t]) => `
+    <button class="theme-tile ${state.theme === id ? "active" : ""}" data-theme="${id}">
+      <span class="swatch" style="background:${t.bg};border-color:${t.border};"><span class="swatch-dot" style="background:${t.accent};"></span></span>
+      <span>${t.name}</span>
+    </button>`).join("");
+
+  el.innerHTML = `
+    <div class="set-heading">1. Appearance &amp; Liquid Glass</div>
+    <div class="set-row">
+      <div class="set-row-info"><div class="set-row-title">Glass Intensity</div><div class="set-row-sub">Off saves GPU / battery (60/120 Hz)</div></div>
+      <div class="seg-group">
+        <button class="seg-btn ${state.glass === "off" ? "active" : ""}" data-sg="off">Off</button>
+        <button class="seg-btn ${state.glass === "balanced" ? "active" : ""}" data-sg="balanced">Bal</button>
+        <button class="seg-btn ${state.glass === "high" ? "active" : ""}" data-sg="high">High</button>
+      </div>
+    </div>
+    <div class="set-row">
+      <div class="set-row-info"><div class="set-row-title">Ambient Scrim / Tint</div><div class="set-row-sub">Intensity behind floating glass chrome</div></div>
+      <input type="range" id="scrimSlider" min="0" max="60" value="${state.scrim}" style="width:92px;accent-color:var(--accent);" />
+    </div>
+    <div class="set-row">
+      <div class="set-row-info"><div class="set-row-title">Follow System</div><div class="set-row-sub">CS Dark / Crimson Light</div></div>
+      <div class="toggle ${state.followSystem ? "on" : ""}" id="setFollowSys"></div>
+    </div>
+    ${toggleRow("respectBatterySaver", "Respect Battery Saver", "Auto-pause ambient pools & blur")}
+    <div class="theme-grid" style="margin:6px 0 8px;">${tiles}</div>
+
+    <div class="set-heading">2. Editor</div>
+    <div class="set-row">
+      <div class="set-row-info"><div class="set-row-title">Font Size</div><div class="set-row-sub">JetBrains Mono · tabular · opaque canvas</div></div>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <button class="btn-sm" id="fontDec">−</button>
+        <span style="font-family:var(--font-mono);font-size:11.5px;width:22px;text-align:center;">${state.settings.fontSize}</span>
+        <button class="btn-sm" id="fontInc">+</button>
+      </div>
+    </div>
+    ${toggleRow("insertSpaces", "Insert Spaces", "Tab size: " + state.settings.tabSize + " spaces")}
+    ${toggleRow("wordWrap", "Word Wrap", "Soft-wrap long lines")}
+    ${toggleRow("lineNumbers", "Line Numbers", "Show gutter line numbers")}
+    ${toggleRow("autoSave", "Auto-Save", "Atomic save after idle delay")}
+    ${toggleRow("formatOnSave", "Format on Save", "JSON & active WASM formatter")}
+    ${toggleRow("brackets", "Bracket Pair Highlight", "Match delimiters at cursor")}
+    ${toggleRow("accessoryBar", "Mobile Accessory Bar", "Floating glass pill above keyboard")}
+
+    <div class="set-heading">3. Workspace &amp; Files</div>
+    ${toggleRow("respectGitignore", "Respect .gitignore", "Skip ignored files in search")}
+    ${toggleRow("confirmDelete", "Confirm Before Delete", "Prompt before removing files")}
+    <div class="set-row">
+      <div class="set-row-info"><div class="set-row-title">SAF Persisted Folders</div><div class="set-row-sub">1 folder: /Documents/my-web-app</div></div>
+      <button class="btn-sm" id="btnManageSaf">Manage</button>
+    </div>
+
+    <div class="set-heading">4. Extensions &amp; Security</div>
+    <div class="set-row">
+      <div class="set-row-info"><div class="set-row-title">WASM Execution (WAMR)</div><div class="set-row-sub">Sandbox cap: 16 MiB · 2M instructions</div></div>
+      <div class="toggle ${state.wasmEnabled ? "on" : ""}" id="setWasmToggle"></div>
+    </div>
+
+    <div class="set-heading">5. About &amp; Maintenance</div>
+    <div class="card">
+      <div class="card-title">Crimson Studio Code</div>
+      <div class="card-sub">v0.1.0 (101) · dev.cscode · Launcher: CS Code</div>
+      <div class="card-desc" style="margin-top:6px;">100% FOSS · Zero Play Services, Firebase, or analytics. Repo: Thunder2700c/CS-Code</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="btn-sm" id="btnLicenses">Open-Source Licenses</button>
+        <button class="btn-sm" id="btnReplayOnboard">Replay Onboarding</button>
+      </div>
+    </div>`;
+
+  el.querySelectorAll("[data-theme]").forEach(b => b.onclick = () => applyTheme(b.dataset.theme));
+  el.querySelectorAll("[data-sg]").forEach(b => b.onclick = () => applyGlass(b.dataset.sg));
+  el.querySelectorAll("[data-skey]").forEach(t => {
+    t.onclick = () => { state.settings[t.dataset.skey] = !state.settings[t.dataset.skey]; renderSettings(); renderEditor(); };
+  });
+  document.getElementById("scrimSlider").oninput = (e) => {
+    state.scrim = Number(e.target.value);
+    const t = THEMES[state.theme];
+    document.documentElement.style.setProperty("--pool-opacity", (t.poolOp * (state.scrim / 34)).toFixed(2));
+  };
+  document.getElementById("setFollowSys").onclick = () => { state.followSystem = !state.followSystem; renderSettings(); };
+  document.getElementById("setWasmToggle").onclick = () => { state.wasmEnabled = !state.wasmEnabled; renderSettings(); };
+  document.getElementById("fontDec").onclick = () => { state.settings.fontSize = Math.max(10, state.settings.fontSize - 1); renderSettings(); renderEditor(); };
+  document.getElementById("fontInc").onclick = () => { state.settings.fontSize = Math.min(20, state.settings.fontSize + 1); renderSettings(); renderEditor(); };
+  document.getElementById("btnManageSaf").onclick = () => toast("SAF Folder Manager (M2)");
+  document.getElementById("btnReplayOnboard").onclick = () => { state.onboardingStep = 1; goScreen("onboarding"); };
+  document.getElementById("btnLicenses").onclick = () => openModal(
+    "Open-Source Licenses",
+    "• Blood 0.0.25 core engine<br>• sora-editor 0.24.4 + language-textmate 0.24.4 (LGPL-2.1)<br>• WAMR 2.4.6 (Apache-2.0 WITH LLVM-exception)<br>• Haze 1.7.2 by Chris Banes (Apache-2.0)<br>• Jetpack Compose &amp; AndroidX (Apache-2.0)<br>• JetBrains Mono (OFL-1.1)",
+    [{ label: "Close", cls: "primary", onClick: closeModal }]
+  );
+}
+
+function renderOnboarding() {
+  const wrap = document.getElementById("onboardingWrap");
+  const s = state.onboardingStep;
+  const bars = [1,2,3,4].map(i => `<div class="step-bar ${i <= s ? "done" : ""}"></div>`).join("");
+  let body = "";
+  if (s === 1) {
+    body = `
+      <div class="stage-logo" style="width:48px;height:48px;border-radius:14px;margin-bottom:16px;">
+        <svg width="30" height="30" viewBox="0 0 108 108">
+          <path d="M 21.5 51 L 38.5 34 L 40.5 34 L 40.5 43.5 L 31 53 L 31 55 L 40.5 64.5 L 40.5 74 L 38.5 74 L 21.5 57 Z" fill="#E11D48"/>
+          <path d="M 86.5 51 L 69.5 34 L 67.5 34 L 67.5 43.5 L 77 53 L 77 55 L 67.5 64.5 L 67.5 74 L 69.5 74 L 86.5 57 Z" fill="#E11D48"/>
+          <path d="M 57.2 26 L 59.2 24 L 65.3 24 L 50.8 82 L 48.8 84 L 42.7 84 Z" fill="#E2E8F0"/>
+        </svg>
+      </div>
+      <h2 style="font-size:20px;font-weight:700;margin-bottom:6px;">Crimson Studio Code</h2>
+      <p style="font-size:12.5px;color:var(--text-muted);line-height:1.5;margin-bottom:14px;">Lightweight FOSS Android code editor &amp; modular IDE. Sandboxed <code style="font-family:var(--font-mono);color:var(--accent);">.csext</code> WebAssembly plugins, crisp opaque code canvas, and Crimson Liquid Glass chrome.</p>
+      <div class="badge-row"><span class="chip accent">dev.cscode</span><span class="chip">Blood 0.0.25</span><span class="chip">WAMR 2.4.6</span><span class="chip">Haze 1.7.2</span></div>`;
+  } else if (s === 2) {
+    const tiles = Object.entries(THEMES).slice(0, 8).map(([id, t]) => `
+      <button class="theme-tile ${state.theme === id ? "active" : ""}" data-ob-theme="${id}">
+        <span class="swatch" style="background:${t.bg};border-color:${t.border};"><span class="swatch-dot" style="background:${t.accent};"></span></span>
+        <span>${t.name}</span>
+      </button>`).join("");
+    body = `<h2 style="font-size:17px;font-weight:700;margin-bottom:6px;">Choose Your Theme</h2><p style="font-size:12px;color:var(--text-muted);margin-bottom:12px;">Ambient pools and frosted glass tints update live.</p><div class="theme-grid">${tiles}</div>`;
+  } else if (s === 3) {
+    body = `<h2 style="font-size:17px;font-weight:700;margin-bottom:8px;">Terms &amp; Local Privacy</h2>
+      <div class="card"><div class="card-desc" style="margin:0;">100% local-only execution. Zero analytics, crash reporters, accounts, or proprietary SDKs. Released under MIT (with LGPL-2.1 notice for sora-editor and Apache-2.0 notices for WAMR &amp; Haze).</div></div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:12px;margin-top:8px;cursor:pointer;">
+        <input type="checkbox" id="obTermsChk" ${state.termsAccepted ? "checked" : ""} style="accent-color:var(--accent);" />
+        I understand and agree to the MIT &amp; local-only terms.
+      </label>`;
+  } else {
+    body = `<h2 style="font-size:17px;font-weight:700;margin-bottom:6px;">Workspace Storage</h2>
+      <p style="font-size:12px;color:var(--text-muted);line-height:1.5;margin-bottom:12px;">Open a folder via Storage Access Framework (persisted URI permissions), or hand off files from CrimsonFS via "Open With".</p>
+      <button class="btn-sm primary" style="width:100%;padding:11px;margin-bottom:8px;" id="obPickFolder">Open Workspace Folder (SAF)</button>
+      <div class="chip ok">Ready for local-only editing</div>`;
+  }
+  wrap.innerHTML = `<div class="onboard-steps">${bars}</div>${body}<div class="onboard-foot"><button class="btn-sm" id="obBack" ${s === 1 ? "disabled" : ""}>Back</button><button class="btn-sm primary" id="obNext">${s === 4 ? "Enter Workbench" : "Next"}</button></div>`;
+  wrap.querySelectorAll("[data-ob-theme]").forEach(b => b.onclick = () => applyTheme(b.dataset.obTheme));
+  const chk = document.getElementById("obTermsChk");
+  if (chk) chk.onchange = () => { state.termsAccepted = chk.checked; };
+  const pf = document.getElementById("obPickFolder");
+  if (pf) pf.onclick = () => toast("SAF ACTION_OPEN_DOCUMENT_TREE");
+  document.getElementById("obBack").onclick = () => { if (state.onboardingStep > 1) { state.onboardingStep--; goScreen("onboarding"); } };
+  document.getElementById("obNext").onclick = () => {
+    if (s === 3 && !state.termsAccepted) { toast("Please accept terms to continue"); return; }
+    if (s < 4) { state.onboardingStep++; goScreen("onboarding"); } else { goScreen("editor"); toast("Welcome to Crimson Studio Code"); }
+  };
+}
+
+function openModal(title, bodyHtml, actions) {
+  document.getElementById("modalTitle").textContent = title;
+  document.getElementById("modalBody").innerHTML = bodyHtml;
+  const act = document.getElementById("modalActions");
+  act.innerHTML = "";
+  actions.forEach(a => { const b = document.createElement("button"); b.className = "btn-sm " + (a.cls || ""); b.textContent = a.label; b.onclick = a.onClick; act.appendChild(b); });
+  document.getElementById("modalOverlay").classList.add("show");
+}
+function closeModal() { document.getElementById("modalOverlay").classList.remove("show"); }
+
+const COMMANDS = [
+  { label: "File: Open Explorer", cat: "View", run: () => goScreen("explorer") },
+  { label: "View: Offline Live Preview", cat: "Preview", run: () => goScreen("preview") },
+  { label: "Extensions: Manage .csext Plugins", cat: "Ext", run: () => goScreen("extensions") },
+  { label: "Preferences: Open Settings", cat: "Settings", run: () => goScreen("settings") },
+  { label: "Glass: Set High Refraction", cat: "Glass", run: () => applyGlass("high") },
+  { label: "Glass: Set Off (Performance Mode)", cat: "Glass", run: () => applyGlass("off") },
+  { label: "JSON Tools: Format Active Document", cat: "WASM", run: () => toast("Formatted via json-tools-ext (WASM)") },
+  { label: "Theme: Switch to CS Dark", cat: "Theme", run: () => applyTheme("cs_dark") },
+  { label: "Theme: Switch to Artoria Royal Light", cat: "Theme", run: () => applyTheme("artoria_light") },
+  { label: "Theme: Switch to Skirk Abyssal Dark", cat: "Theme", run: () => applyTheme("skirk_dark") },
+  { label: "Search: Find in Workspace (Regex)", cat: "Core", run: () => { state.activePanel = "search"; state.panelCollapsed = false; document.getElementById("bottomPanel").classList.remove("collapsed"); goScreen("editor"); renderPanel(); } }
+];
+
+function openPalette() {
+  document.getElementById("paletteOverlay").classList.add("show");
+  const inp = document.getElementById("paletteInput");
+  inp.value = "";
+  renderPalette("");
+  setTimeout(() => inp.focus(), 40);
+}
+function renderPalette(q) {
+  const ql = q.toLowerCase();
+  const list = document.getElementById("paletteList");
+  const items = COMMANDS.filter(c => c.label.toLowerCase().includes(ql) || c.cat.toLowerCase().includes(ql));
+  list.innerHTML = items.map((c, i) => `<div class="palette-item" data-cmd="${i}"><span>${c.label}</span><span class="palette-cat">${c.cat}</span></div>`).join("") || `<div class="palette-item"><span>No matching commands</span></div>`;
+  list.querySelectorAll("[data-cmd]").forEach(row => {
+    row.onclick = () => { document.getElementById("paletteOverlay").classList.remove("show"); items[row.dataset.cmd].run(); };
+  });
+}
+
+document.querySelectorAll(".stage-chip[data-go]").forEach(c => c.onclick = () => goScreen(c.dataset.go));
+document.querySelectorAll("[data-glass]").forEach(b => b.onclick = () => applyGlass(b.dataset.glass));
+document.querySelectorAll("[data-vp]").forEach(b => b.onclick = () => setViewport(Number(b.dataset.vp)));
+document.getElementById("btnExplorer").onclick = () => goScreen("explorer");
+document.getElementById("btnPreview").onclick = () => goScreen("preview");
+document.getElementById("btnPalette").onclick = openPalette;
+document.getElementById("stagePaletteBtn").onclick = openPalette;
+document.getElementById("btnExtensions").onclick = () => goScreen("extensions");
+document.getElementById("btnSettings").onclick = () => goScreen("settings");
+document.getElementById("settingsBackBtn").onclick = () => goScreen("editor");
+document.getElementById("panelPreviewJump").onclick = () => goScreen("preview");
+document.getElementById("panelToggleBtn").onclick = () => {
+  state.panelCollapsed = !state.panelCollapsed;
+  document.getElementById("bottomPanel").classList.toggle("collapsed", state.panelCollapsed);
+  document.getElementById("panelToggleBtn").textContent = state.panelCollapsed ? "▸" : "▾";
+};
+document.querySelectorAll(".panel-tab[data-panel]").forEach(b => {
+  b.onclick = () => { state.activePanel = b.dataset.panel; state.panelCollapsed = false; document.getElementById("bottomPanel").classList.remove("collapsed"); renderPanel(); };
+});
+document.getElementById("paletteInput").oninput = (e) => renderPalette(e.target.value);
+document.getElementById("paletteOverlay").onclick = (e) => { if (e.target.id === "paletteOverlay") e.target.classList.remove("show"); };
+document.getElementById("modalOverlay").onclick = (e) => { if (e.target.id === "modalOverlay") closeModal(); };
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "p") { e.preventDefault(); openPalette(); }
+  if (e.key === "Escape") { document.getElementById("paletteOverlay").classList.remove("show"); closeModal(); }
+});
+
+document.getElementById("expToggleHidden").onclick = () => { state.showHidden = !state.showHidden; renderExplorer(); };
+document.getElementById("expNewFile").onclick = () => { state.files.push({ id: "notes.txt", name: "notes.txt", kind: "TXT", size: "0 B", hidden: false }); renderExplorer(); toast("Created notes.txt"); };
+document.getElementById("expNewDir").onclick = () => { state.files.unshift({ id: "assets/", name: "assets/", kind: "DIR", size: "—", hidden: false }); renderExplorer(); toast("Created assets/"); };
+document.getElementById("expCollapse").onclick = () => toast("Collapsed all directories");
+document.getElementById("expRefresh").onclick = () => toast("Refreshed workspace");
+document.getElementById("clipCut").onclick = () => { state.clipboard = { mode: "cut", ids: [...state.selected] }; renderExplorer(); toast("Cut " + state.selected.size + " item(s)"); };
+document.getElementById("clipCopy").onclick = () => { state.clipboard = { mode: "copy", ids: [...state.selected] }; renderExplorer(); toast("Copied " + state.selected.size + " item(s)"); };
+document.getElementById("clipPaste").onclick = () => { toast(`Pasted (${state.clipboard.mode}) ${state.clipboard.ids.length} item(s)`); state.clipboard = null; state.selected.clear(); renderExplorer(); };
+document.getElementById("clipRename").onclick = () => {
+  const id = [...state.selected][0];
+  const f = state.files.find(x => x.id === id);
+  if (!f) return;
+  const dot = f.name.lastIndexOf(".");
+  openModal("Rename File", `<input id="renInput" value="${f.name}" style="width:100%;padding:9px 11px;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-family:var(--font-mono);" />`, [
+    { label: "Cancel", onClick: closeModal },
+    { label: "Rename", cls: "primary", onClick: () => { const v = document.getElementById("renInput").value.trim(); if (v) { f.name = v; f.id = v; state.selected.clear(); state.selected.add(v); renderExplorer(); } closeModal(); } }
+  ]);
+  setTimeout(() => { const inp = document.getElementById("renInput"); if (inp) { inp.focus(); inp.setSelectionRange(0, dot > 0 ? dot : f.name.length); } }, 30);
+};
+document.getElementById("clipDelete").onclick = () => {
+  openModal("Confirm Delete", `Delete ${state.selected.size} selected item(s)? This cannot be undone.`, [
+    { label: "Cancel", onClick: closeModal },
+    { label: "Delete", cls: "danger", onClick: () => { state.files = state.files.filter(f => !state.selected.has(f.id)); state.selected.clear(); renderExplorer(); closeModal(); toast("Deleted selected items"); } }
+  ]);
+};
+document.getElementById("previewClickTest").onclick = () => {
+  state.previewClicks++;
+  document.getElementById("previewCounter").textContent = "clicks = " + state.previewClicks;
+  state.logs.push({ level: "log", text: "[preview] clicks = " + state.previewClicks, time: "12:12:09" });
+  renderPreviewConsole(); renderPanel();
+};
+document.getElementById("previewReload").onclick = () => toast("Reloaded local://workspace/index.html");
+document.getElementById("clearPreviewLogs").onclick = () => { state.logs = []; renderPreviewConsole(); renderPanel(); };
+document.getElementById("btnInstallExt").onclick = () => toast("Local .csext picker · zip-slip & symlink check");
+
+const sel = document.getElementById("stageThemeSelect");
+sel.innerHTML = Object.entries(THEMES).map(([id, t]) => `<option value="${id}">${t.name}</option>`).join("");
+sel.onchange = (e) => applyTheme(e.target.value);
+
+applyTheme("cs_dark");
+renderTabs();
+renderEditor();
+renderPanel();
+renderAccessoryBar();
+renderExplorer();
+renderExtensions();
+renderSettings();
+window.addEventListener("resize", () => requestAnimationFrame(moveTabIndicator));
+</script>
+</body>
+</html>

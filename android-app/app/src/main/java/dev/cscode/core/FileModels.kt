@@ -1,0 +1,92 @@
+package dev.cscode.core
+
+import androidx.compose.runtime.Immutable
+
+enum class FileClass(val code: Int) {
+    TEXT(0),
+    BINARY(1),
+    EXTENSION_PKG(2),
+    ARCHIVE(3);
+
+    companion object {
+        fun fromCode(code: Int): FileClass = entries.firstOrNull { it.code == code } ?: TEXT
+    }
+}
+
+enum class LineEnding(val label: String) {
+    LF("LF"),
+    CRLF("CRLF"),
+    MIXED("MIXED"),
+}
+
+@Immutable
+data class JsonDiagnostic(
+    val ok: Boolean,
+    val line: Int = 0,
+    val column: Int = 0,
+    val message: String = "",
+)
+
+@Immutable
+data class BracketMatch(
+    val openPos: Int,
+    val closePos: Int,
+)
+
+@Immutable
+data class SearchMatch(
+    val path: String,
+    val line: Int,
+    val column: Int,
+    val preview: String,
+)
+
+@Immutable
+data class SearchPage(
+    val totalMatches: Int,
+    val items: List<SearchMatch>,
+    val error: String? = null,
+)
+
+@Immutable
+data class ExtensionSummary(
+    val ok: Boolean,
+    val id: String = "",
+    val name: String = "",
+    val version: String = "",
+    val wasmEntry: String = "",
+    val permissions: List<String> = emptyList(),
+    val errorMessage: String = "",
+)
+
+@Immutable
+data class WorkspaceEntry(
+    val id: String,
+    val name: String,
+    val uriString: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long,
+    val isHidden: Boolean,
+    val fileClass: FileClass,
+    val depth: Int = 0,
+)
+
+@Immutable
+data class OpenTab(
+    val uriString: String,
+    val title: String,
+    val languageLabel: String,
+    val content: String,
+    val isModified: Boolean = false,
+    val lineEnding: LineEnding = LineEnding.LF,
+    val cursorLine: Int = 0,
+    val cursorColumn: Int = 0,
+    val isReadOnlyBinary: Boolean = false,
+)
+
+@Immutable
+data class ClipboardState(
+    val isCut: Boolean,
+    val uris: List<String>,
+    val names: List<String>,
+)

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CS Code</string>
+    <string name="app_full_name">Crimson Studio Code</string>
+    <string name="app_tagline">Lightweight FOSS Android Code Editor &amp; Modular IDE</string>
+</resources>

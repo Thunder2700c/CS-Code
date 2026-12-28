@@ -1,0 +1,20 @@
+namespace wasm_probe
+
+@export("probe_add")
+pub fn probe_add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+@export("probe_transform")
+pub fn probe_transform(input: [u8], mut output: [u8]) -> i32 {
+    let n = std.num.min(input.len(), output.len())
+    for i in 0..n {
+        let ch = input[i]
+        output[i] = if ch >= 97 && ch <= 122 { ch - 32 } else { ch }
+    }
+    n.to_i32()
+}
+
+test "probe_add works" {
+    assert probe_add(20, 22) == 42
+}

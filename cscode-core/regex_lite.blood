@@ -1,0 +1,559 @@
+namespace cscode_core
+
+// Bounded linear-time Thompson NFA regex engine (zero catastrophic backtracking / ReDoS-safe).
+// Supports: literals, escapes (\d \w \s \D \W \S \t and punctuation), `.`, `[...]` / `[^...]`
+// ranges, `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}` (bounded), `^`, `$`, `(...)`, and `|`.
+
+const MAX_REGEX_STATES: u64 = 1024
+const MAX_REPEAT_BOUND: u64 = 64
+
+@derive(std.Eq, std.Show)
+pub struct RegexError {
+    pub message: str
+}
+
+@derive(Copy, std.Eq)
+enum CharClass {
+    Literal { byte: u8 }
+    AnyNonNl
+    Digit
+    NonDigit
+    Word
+    NonWord
+    Space
+    NonSpace
+    Set { index: u64, negated: bool }
+}
+
+@derive(Copy)
+struct RangeItem {
+    lo: u8
+    hi: u8
+}
+
+struct CharSet {
+    items: Vec<RangeItem>
+}
+
+@derive(Copy)
+enum StateKind {
+    Match
+    StartAnchor
+    EndAnchor
+    Step { cls: CharClass, next: u64 }
+    Split { a: u64, b: u64 }
+}
+
+pub struct CompiledRegex {
+    states: Vec<StateKind>
+    sets: Vec<CharSet>
+    start: u64
+    case_sensitive: bool
+}
+
+priv fn ascii_lower(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+priv fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+priv fn is_alpha(b: u8) -> bool { (b >= 65 && b <= 90) || (b >= 97 && b <= 122) }
+priv fn is_word(b: u8) -> bool { is_alpha(b) || is_digit(b) || b == 95 }
+priv fn is_space(b: u8) -> bool { b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12 }
+
+priv fn match_class(cls: CharClass, b: u8, sets: [CharSet], case_sensitive: bool) -> bool {
+    match cls {
+        .Literal { byte } => {
+            if case_sensitive { b == byte } else { ascii_lower(b) == ascii_lower(byte) }
+        }
+        .AnyNonNl => b != 10 && b != 13
+        .Digit => is_digit(b)
+        .NonDigit => !is_digit(b)
+        .Word => is_word(b)
+        .NonWord => !is_word(b)
+        .Space => is_space(b)
+        .NonSpace => !is_space(b)
+        .Set { index, negated } => {
+            let cs = sets[index]
+            let hit = for r in cs.items {
+                if case_sensitive {
+                    if b >= r.lo && b <= r.hi { break true }
+                } else {
+                    let lb = ascii_lower(b)
+                    let lo = ascii_lower(r.lo)
+                    let hi = ascii_lower(r.hi)
+                    if lb >= lo && lb <= hi { break true }
+                }
+            } else {
+                false
+            }
+            if negated { !hit } else { hit }
+        }
+    }
+}
+
+// Fragment representation: `start` state + list of dangling output slots encoded as `(state_idx, slot)`.
+// slot 0 -> Step.next or Split.a; slot 1 -> Split.b.
+@derive(Copy)
+struct Patch {
+    state: u64
+    slot: u8
+}
+
+struct Frag {
+    start: u64
+    outs: Vec<Patch>
+}
+
+struct Builder {
+    src: [u8]
+    pos: u64
+    states: Vec<StateKind>
+    sets: Vec<CharSet>
+    case_sensitive: bool
+}
+
+priv fn add_state(mut b: Builder, st: StateKind) -> u64 fails { RegexError } {
+    if b.states.len() >= MAX_REGEX_STATES {
+        fail RegexError { message: "regex exceeds max state limit" }
+    }
+    let idx = b.states.len()
+    b.states.push(st)
+    idx
+}
+
+priv fn patch_all(mut b: Builder, outs: [Patch], target: u64) {
+    for p in outs {
+        let cur = b.states[p.state]
+        b.states[p.state] = match cur {
+            .Step { cls, .. } => .Step { cls, next: target }
+            .Split { a, b: sb } => {
+                if p.slot == 0 {
+                    .Split { a: target, b: sb }
+                } else {
+                    .Split { a, b: target }
+                }
+            }
+            other => other
+        }
+    }
+}
+
+priv fn parse_escape_class(mut b: Builder) -> CharClass fails { RegexError } {
+    if b.pos >= b.src.len() {
+        fail RegexError { message: "trailing backslash in regex" }
+    }
+    let ch = b.src[b.pos]
+    b.pos += 1
+    match ch {
+        100 => .Digit       // \d
+        68 => .NonDigit     // \D
+        119 => .Word        // \w
+        87 => .NonWord      // \W
+        115 => .Space       // \s
+        83 => .NonSpace     // \S
+        116 => .Literal { byte: 9 }  // \t
+        110 => .Literal { byte: 10 } // \n
+        114 => .Literal { byte: 13 } // \r
+        _ => .Literal { byte: ch }
+    }
+}
+
+priv fn push_escape_ranges(mut items: Vec<RangeItem>, ch: u8) {
+    match ch {
+        100 => items.push(RangeItem { lo: 48, hi: 57 })
+        119 => {
+            items.push(RangeItem { lo: 48, hi: 57 })
+            items.push(RangeItem { lo: 65, hi: 90 })
+            items.push(RangeItem { lo: 97, hi: 122 })
+            items.push(RangeItem { lo: 95, hi: 95 })
+        }
+        115 => {
+            items.push(RangeItem { lo: 32, hi: 32 })
+            items.push(RangeItem { lo: 9, hi: 13 })
+        }
+        116 => items.push(RangeItem { lo: 9, hi: 9 })
+        110 => items.push(RangeItem { lo: 10, hi: 10 })
+        114 => items.push(RangeItem { lo: 13, hi: 13 })
+        _ => items.push(RangeItem { lo: ch, hi: ch })
+    }
+}
+
+priv fn parse_char_set(mut b: Builder) -> CharClass fails { RegexError } {
+    let negated = false
+    if b.pos < b.src.len() && b.src[b.pos] == 94 { // ^
+        negated = true
+        b.pos += 1
+    }
+    let items: Vec<RangeItem> = []
+    let first = true
+    while b.pos < b.src.len() {
+        let ch = b.src[b.pos]
+        if ch == 93 && !first { // ]
+            b.pos += 1
+            let idx = b.sets.len()
+            b.sets.push(CharSet { items })
+            return .Set { index: idx, negated }
+        }
+        first = false
+        if ch == 92 {
+            b.pos += 1
+            if b.pos >= b.src.len() {
+                fail RegexError { message: "unterminated escape in character class" }
+            }
+            let esc = b.src[b.pos]
+            b.pos += 1
+            push_escape_ranges(mut items, esc)
+        } else {
+            b.pos += 1
+            if b.pos + 1 < b.src.len() && b.src[b.pos] == 45 && b.src[b.pos + 1] != 93 {
+                b.pos += 1
+                let hi = b.src[b.pos]
+                b.pos += 1
+                if hi < ch {
+                    fail RegexError { message: "invalid range in character class" }
+                }
+                items.push(RangeItem { lo: ch, hi })
+            } else {
+                items.push(RangeItem { lo: ch, hi: ch })
+            }
+        }
+    }
+    fail RegexError { message: "unterminated character class '['" }
+}
+
+priv fn parse_uint_small(mut b: Builder) -> Option<u64> {
+    let start = b.pos
+    let val: u64 = 0
+    while b.pos < b.src.len() && is_digit(b.src[b.pos]) {
+        val = val * 10 + (b.src[b.pos] - 48).to_u64()
+        if val > MAX_REPEAT_BOUND { return .Some(MAX_REPEAT_BOUND + 1) }
+        b.pos += 1
+    }
+    if b.pos == start { .None } else { .Some(val) }
+}
+
+priv fn clone_atom_slice(mut b: Builder, atom_start: u64, atom_end: u64) -> Frag fails { RegexError } {
+    let sub_owned: Vec<u8> = b.src[atom_start..atom_end].to_vec()
+    let sub = Builder {
+        src: sub_owned.view_of()
+        pos: 0
+        states: std.mem.take(mut b.states)
+        sets: std.mem.take(mut b.sets)
+        case_sensitive: b.case_sensitive
+    }
+    let res = try parse_alt(mut sub)
+    b.states = sub.states
+    b.sets = sub.sets
+    res?
+}
+
+priv fn concat_frags(mut b: Builder, left: Frag, move right: Frag) -> Frag {
+    patch_all(mut b, left.outs.view_of(), right.start)
+    Frag { start: left.start, outs: right.outs }
+}
+
+priv fn parse_atom(mut b: Builder) -> Frag fails { RegexError } {
+    let ch = b.src[b.pos]
+    if ch == 40 { // (
+        b.pos += 1
+        let inner = parse_alt(mut b)?
+        if b.pos >= b.src.len() || b.src[b.pos] != 41 {
+            fail RegexError { message: "unmatched '(' in regex" }
+        }
+        b.pos += 1
+        return inner
+    }
+    if ch == 94 { // ^
+        b.pos += 1
+        let s = add_state(mut b, .StartAnchor)?
+        // Anchor acts via Split slot 0 to carry next state
+        let st = StateKind.Split { a: 0, b: s }
+        b.states[s] = .StartAnchor
+        let _ = st
+        let outs: Vec<Patch> = []
+        // Encode StartAnchor continuation via trailing dummy Split
+        let sp = add_state(mut b, .Split { a: 0, b: 0 })?
+        outs.push(Patch { state: sp, slot: 0 })
+        outs.push(Patch { state: sp, slot: 1 })
+        return Frag { start: s, outs }
+    }
+    if ch == 36 { // $
+        b.pos += 1
+        let s = add_state(mut b, .EndAnchor)?
+        let sp = add_state(mut b, .Split { a: 0, b: 0 })?
+        let outs: Vec<Patch> = []
+        outs.push(Patch { state: sp, slot: 0 })
+        outs.push(Patch { state: sp, slot: 1 })
+        return Frag { start: s, outs }
+    }
+    let cls: CharClass = if ch == 46 { // .
+        b.pos += 1
+        .AnyNonNl
+    } else if ch == 92 { // \
+        b.pos += 1
+        parse_escape_class(mut b)?
+    } else if ch == 91 { // [
+        b.pos += 1
+        parse_char_set(mut b)?
+    } else if ch == 42 || ch == 43 || ch == 63 {
+        fail RegexError { message: "dangling quantifier in regex" }
+    } else {
+        b.pos += 1
+        .Literal { byte: ch }
+    }
+    let s = add_state(mut b, .Step { cls, next: 0 })?
+    let outs: Vec<Patch> = []
+    outs.push(Patch { state: s, slot: 0 })
+    Frag { start: s, outs }
+}
+
+priv fn parse_repeat(mut b: Builder) -> Frag fails { RegexError } {
+    let atom_start = b.pos
+    let first = parse_atom(mut b)?
+    let atom_end = b.pos
+    if b.pos >= b.src.len() { return first }
+    let q = b.src[b.pos]
+    if q == 63 { // ?
+        b.pos += 1
+        let sp = add_state(mut b, .Split { a: first.start, b: 0 })?
+        let outs = first.outs
+        outs.push(Patch { state: sp, slot: 1 })
+        return Frag { start: sp, outs }
+    }
+    if q == 42 { // *
+        b.pos += 1
+        let sp = add_state(mut b, .Split { a: first.start, b: 0 })?
+        patch_all(mut b, first.outs.view_of(), sp)
+        let outs: Vec<Patch> = []
+        outs.push(Patch { state: sp, slot: 1 })
+        return Frag { start: sp, outs }
+    }
+    if q == 43 { // +
+        b.pos += 1
+        let sp = add_state(mut b, .Split { a: first.start, b: 0 })?
+        patch_all(mut b, first.outs.view_of(), sp)
+        let outs: Vec<Patch> = []
+        outs.push(Patch { state: sp, slot: 1 })
+        return Frag { start: first.start, outs }
+    }
+    if q == 123 { // {n}, {n,}, {n,m}
+        let saved = b.pos
+        b.pos += 1
+        let .Some(min_n) = parse_uint_small(mut b) else {
+            b.pos = saved
+            return first
+        }
+        if min_n > MAX_REPEAT_BOUND {
+            fail RegexError { message: "regex quantifier exceeds max repeat bound" }
+        }
+        let has_comma = false
+        let max_opt: Option<u64> = .Some(min_n)
+        if b.pos < b.src.len() && b.src[b.pos] == 44 {
+            has_comma = true
+            b.pos += 1
+            if b.pos < b.src.len() && b.src[b.pos] == 125 {
+                max_opt = .None
+            } else {
+                let .Some(mx) = parse_uint_small(mut b) else {
+                    fail RegexError { message: "invalid upper bound in '{...}'" }
+                }
+                if mx > MAX_REPEAT_BOUND || mx < min_n {
+                    fail RegexError { message: "invalid bounds in '{...}'" }
+                }
+                max_opt = .Some(mx)
+            }
+        }
+        if b.pos >= b.src.len() || b.src[b.pos] != 125 {
+            b.pos = saved
+            return first
+        }
+        b.pos += 1
+        if min_n == 0 && !has_comma {
+            let sp = add_state(mut b, .Split { a: 0, b: 0 })?
+            let outs: Vec<Patch> = []
+            outs.push(Patch { state: sp, slot: 0 })
+            return Frag { start: sp, outs }
+        }
+        let acc = first
+        let built: u64 = 1
+        if min_n == 0 {
+            let sp0 = add_state(mut b, .Split { a: acc.start, b: 0 })?
+            let o0 = acc.outs
+            o0.push(Patch { state: sp0, slot: 1 })
+            acc = Frag { start: sp0, outs: o0 }
+            built = 1
+        } else {
+            while built < min_n {
+                let copy = clone_atom_slice(mut b, atom_start, atom_end)?
+                acc = concat_frags(mut b, acc, move copy)
+                built += 1
+            }
+        }
+        match max_opt {
+            .None => {
+                let rep = clone_atom_slice(mut b, atom_start, atom_end)?
+                let sp = add_state(mut b, .Split { a: rep.start, b: 0 })?
+                patch_all(mut b, rep.outs.view_of(), sp)
+                let rep_outs: Vec<Patch> = []
+                rep_outs.push(Patch { state: sp, slot: 1 })
+                let rep_frag = Frag { start: sp, outs: rep_outs }
+                return concat_frags(mut b, acc, move rep_frag)
+            }
+            .Some(max_n) => {
+                while built < max_n {
+                    let opt = clone_atom_slice(mut b, atom_start, atom_end)?
+                    let sp = add_state(mut b, .Split { a: opt.start, b: 0 })?
+                    let oo = opt.outs
+                    oo.push(Patch { state: sp, slot: 1 })
+                    let opt_frag = Frag { start: sp, outs: oo }
+                    acc = concat_frags(mut b, acc, move opt_frag)
+                    built += 1
+                }
+                return acc
+            }
+        }
+    }
+    first
+}
+
+priv fn parse_concat(mut b: Builder) -> Frag fails { RegexError } {
+    if b.pos >= b.src.len() || b.src[b.pos] == 124 || b.src[b.pos] == 41 {
+        let sp = add_state(mut b, .Split { a: 0, b: 0 })?
+        let outs: Vec<Patch> = []
+        outs.push(Patch { state: sp, slot: 0 })
+        return Frag { start: sp, outs }
+    }
+    let acc = parse_repeat(mut b)?
+    while b.pos < b.src.len() && b.src[b.pos] != 124 && b.src[b.pos] != 41 {
+        let next_f = parse_repeat(mut b)?
+        acc = concat_frags(mut b, acc, move next_f)
+    }
+    acc
+}
+
+priv fn parse_alt(mut b: Builder) -> Frag fails { RegexError } {
+    let left = parse_concat(mut b)?
+    while b.pos < b.src.len() && b.src[b.pos] == 124 { // |
+        b.pos += 1
+        let right = parse_concat(mut b)?
+        let sp = add_state(mut b, .Split { a: left.start, b: right.start })?
+        let outs = left.outs
+        for p in right.outs { outs.push(p) }
+        left = Frag { start: sp, outs }
+    }
+    left
+}
+
+/// Compiles a regex pattern to a bounded Thompson NFA (linear time per line, zero ReDoS).
+pub fn compile_regex(pattern: str, case_sensitive: bool) -> CompiledRegex fails { RegexError } {
+    if pattern.is_empty() {
+        fail RegexError { message: "empty regex pattern" }
+    }
+    let src = std.bytes.of_str(pattern)
+    let b = Builder {
+        src: src.view_of()
+        pos: 0
+        states: []
+        sets: []
+        case_sensitive
+    }
+    let body = parse_alt(mut b)?
+    if b.pos != b.src.len() {
+        fail RegexError { message: "unexpected ')' in regex" }
+    }
+    let match_id = add_state(mut b, .Match)?
+    patch_all(mut b, body.outs.view_of(), match_id)
+    CompiledRegex {
+        states: b.states
+        sets: b.sets
+        start: body.start
+        case_sensitive
+    }
+}
+
+priv fn add_closure(
+    re: CompiledRegex,
+    state: u64,
+    pos: u64,
+    line_len: u64,
+    mut list: Vec<u64>,
+    mut seen: Vec<u64>,
+    gen: u64,
+) {
+    let stack: Vec<u64> = []
+    stack.push(state)
+    while !stack.is_empty() {
+        let s = stack.pop() catch { NotFound => break }
+        if seen[s] == gen { continue }
+        seen[s] = gen
+        match re.states[s] {
+            .Split { a, b } => {
+                stack.push(b)
+                stack.push(a)
+            }
+            .StartAnchor => {
+                if pos == 0 && s + 1 < re.states.len() {
+                    stack.push(s + 1)
+                }
+            }
+            .EndAnchor => {
+                if pos == line_len && s + 1 < re.states.len() {
+                    stack.push(s + 1)
+                }
+            }
+            _ => list.push(s)
+        }
+    }
+}
+
+/// Returns the 0-based byte column of the first match on `line` starting at `from`, or `.None`.
+pub fn regex_find_on_line(re: CompiledRegex, line: [u8], from: u64) -> Option<u64> {
+    if from > line.len() { return .None }
+    let n = re.states.len()
+    let seen: Vec<u64> = Vec.filled(n, 0)
+    let curr: Vec<u64> = []
+    let next: Vec<u64> = []
+    let gen: u64 = 1
+
+    let start_pos = from
+    while start_pos <= line.len() {
+        curr.clear()
+        gen += 1
+        add_closure(re, re.start, start_pos, line.len(), mut curr, mut seen, gen)
+        let matched = for s in curr {
+            if re.states[s] is .Match { break true }
+        } else {
+            false
+        }
+        if matched { return .Some(start_pos) }
+
+        let p = start_pos
+        while p < line.len() && !curr.is_empty() {
+            let ch = line[p]
+            next.clear()
+            gen += 1
+            for s in curr {
+                match re.states[s] {
+                    .Step { cls, next: nxt } => {
+                        if match_class(cls, ch, re.sets.view_of(), re.case_sensitive) {
+                            add_closure(re, nxt, p + 1, line.len(), mut next, mut seen, gen)
+                        }
+                    }
+                    _ => continue
+                }
+            }
+            let hit = for s in next {
+                if re.states[s] is .Match { break true }
+            } else {
+                false
+            }
+            if hit { return .Some(start_pos) }
+            let tmp = curr
+            curr = next
+            next = tmp
+            p += 1
+        }
+        start_pos += 1
+    }
+    .None
+}

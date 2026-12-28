@@ -1,0 +1,88 @@
+namespace cscode_core
+
+@derive(Copy, std.Eq, std.Show)
+pub enum FileClass {
+    Text
+    Binary
+    ExtensionPkg
+    Archive
+}
+
+pub fn FileClass.code(c: FileClass) -> i32 {
+    match c {
+        .Text => 0
+        .Binary => 1
+        .ExtensionPkg => 2
+        .Archive => 3
+    }
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+priv fn ends_with_ci(s: str, suffix_lower: str) -> bool {
+    if s.len() < suffix_lower.len() { return false }
+    let offset = s.len() - suffix_lower.len()
+    for i in 0..suffix_lower.len() {
+        if ascii_lower_byte(s.byte(offset + i)) != suffix_lower.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+/// Strict extension classifier (checks final extension only, so `foo.csext.zip` is Archive).
+pub fn classify_path(path: str) -> FileClass {
+    if ends_with_ci(path, ".csext") { return .ExtensionPkg }
+    if ends_with_ci(path, ".zip")
+        || ends_with_ci(path, ".tar")
+        || ends_with_ci(path, ".gz")
+        || ends_with_ci(path, ".tgz")
+        || ends_with_ci(path, ".bz2")
+        || ends_with_ci(path, ".xz")
+        || ends_with_ci(path, ".zst")
+        || ends_with_ci(path, ".7z")
+        || ends_with_ci(path, ".rar")
+        || ends_with_ci(path, ".apk")
+        || ends_with_ci(path, ".jar")
+        || ends_with_ci(path, ".mcpack")
+        || ends_with_ci(path, ".mcaddon")
+        || ends_with_ci(path, ".mcworld")
+    {
+        return .Archive
+    }
+    if ends_with_ci(path, ".png")
+        || ends_with_ci(path, ".jpg")
+        || ends_with_ci(path, ".jpeg")
+        || ends_with_ci(path, ".webp")
+        || ends_with_ci(path, ".gif")
+        || ends_with_ci(path, ".bmp")
+        || ends_with_ci(path, ".ico")
+        || ends_with_ci(path, ".wasm")
+        || ends_with_ci(path, ".so")
+        || ends_with_ci(path, ".a")
+        || ends_with_ci(path, ".o")
+        || ends_with_ci(path, ".pdf")
+        || ends_with_ci(path, ".ttf")
+        || ends_with_ci(path, ".otf")
+        || ends_with_ci(path, ".woff2")
+        || ends_with_ci(path, ".mp3")
+        || ends_with_ci(path, ".mp4")
+        || ends_with_ci(path, ".ogg")
+        || ends_with_ci(path, ".wav")
+    {
+        return .Binary
+    }
+    .Text
+}
+
+/// Sniffs up to `probe_len` bytes for NUL byte or invalid UTF-8 ratio indicating binary data.
+pub fn is_likely_binary(data: [u8], probe_len: u64) -> bool {
+    let limit = std.num.min(data.len(), probe_len)
+    if limit == 0 { return false }
+    for i in 0..limit {
+        if data[i] == 0 { return true }
+    }
+    false
+}

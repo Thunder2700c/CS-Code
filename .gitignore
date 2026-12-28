@@ -1,0 +1,36 @@
+# Secrets & Android signing — NEVER commit!
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.b64
+keystore.properties
+BACKUP_INFO.txt
+
+# Gradle & Android build outputs
+.gradle/
+**/build/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+.cxx/
+captures/
+*.hprof
+
+# Blood & native build artifacts
+**/target/
+**/*.o
+**/*.so
+**/*.a
+**/*.dylib
+**/*.wasm
+!examples/*/build/.gitkeep
+
+# IDE / OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db

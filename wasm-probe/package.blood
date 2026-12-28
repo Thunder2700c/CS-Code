@@ -1,0 +1,9 @@
+Package {
+    name: "wasm_probe"
+    ffi: Ffi {
+        symbols: ["probe_add", "probe_transform"]
+        common: Link {
+            ld_flags: ["--export-memory"]
+        }
+    }
+}

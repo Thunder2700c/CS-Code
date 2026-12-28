@@ -1,0 +1,173 @@
+package dev.cscode.data
+
+import android.content.Context
+import androidx.compose.runtime.Immutable
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import dev.cscode.core.LineEnding
+import dev.cscode.ui.theme.GlassIntensity
+import dev.cscode.ui.theme.ThemeRegistry
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.csCodeDataStore by preferencesDataStore(name = "cscode_prefs")
+
+@Immutable
+data class UiPreferences(
+    val themeId: String = ThemeRegistry.DEFAULT_ID,
+    val followSystem: Boolean = false,
+    val glassIntensity: GlassIntensity = GlassIntensity.BALANCED,
+    val respectBatterySaver: Boolean = true,
+    val ambientScrim: Float = 0.34f,
+    val wallpaperUri: String? = null,
+    val fontSizeSp: Int = 13,
+    val fontFamily: String = "monospace",
+    val tabSize: Int = 2,
+    val insertSpaces: Boolean = true,
+    val wordWrap: Boolean = false,
+    val showLineNumbers: Boolean = true,
+    val autoSave: Boolean = false,
+    val defaultLineEnding: LineEnding = LineEnding.LF,
+    val formatOnSave: Boolean = false,
+    val bracketHighlight: Boolean = true,
+    val showAccessoryBar: Boolean = true,
+    val showHiddenFiles: Boolean = false,
+    val respectGitignore: Boolean = true,
+    val confirmDelete: Boolean = true,
+    val wasmExecutionEnabled: Boolean = true,
+    val wasmMemoryCapMb: Int = 16,
+    val wasmFuelMillions: Int = 2,
+    val onboardingCompleted: Boolean = false,
+    val persistedTreeUris: Set<String> = emptySet(),
+    val activeTreeUri: String? = null,
+    val lastOpenTabUris: List<String> = emptyList(),
+    val lastActiveTabUri: String? = null,
+)
+
+class PreferencesStore(private val context: Context) {
+    private object Keys {
+        val THEME_ID = stringPreferencesKey("theme_id")
+        val FOLLOW_SYSTEM = booleanPreferencesKey("follow_system")
+        val GLASS_INTENSITY = stringPreferencesKey("glass_intensity")
+        val RESPECT_BATTERY = booleanPreferencesKey("respect_battery_saver")
+        val AMBIENT_SCRIM = floatPreferencesKey("ambient_scrim")
+        val WALLPAPER_URI = stringPreferencesKey("wallpaper_uri")
+        val FONT_SIZE = intPreferencesKey("font_size_sp")
+        val FONT_FAMILY = stringPreferencesKey("font_family")
+        val TAB_SIZE = intPreferencesKey("tab_size")
+        val INSERT_SPACES = booleanPreferencesKey("insert_spaces")
+        val WORD_WRAP = booleanPreferencesKey("word_wrap")
+        val LINE_NUMBERS = booleanPreferencesKey("show_line_numbers")
+        val AUTO_SAVE = booleanPreferencesKey("auto_save")
+        val DEFAULT_EOL = stringPreferencesKey("default_line_ending")
+        val FORMAT_ON_SAVE = booleanPreferencesKey("format_on_save")
+        val BRACKET_HL = booleanPreferencesKey("bracket_highlight")
+        val ACCESSORY_BAR = booleanPreferencesKey("show_accessory_bar")
+        val SHOW_HIDDEN = booleanPreferencesKey("show_hidden_files")
+        val RESPECT_GITIGNORE = booleanPreferencesKey("respect_gitignore")
+        val CONFIRM_DELETE = booleanPreferencesKey("confirm_delete")
+        val WASM_ENABLED = booleanPreferencesKey("wasm_enabled")
+        val WASM_MEM_MB = intPreferencesKey("wasm_mem_mb")
+        val WASM_FUEL_M = intPreferencesKey("wasm_fuel_millions")
+        val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
+        val TREE_URIS = stringSetPreferencesKey("persisted_tree_uris")
+        val ACTIVE_TREE = stringPreferencesKey("active_tree_uri")
+        val OPEN_TABS = stringPreferencesKey("last_open_tabs")
+        val ACTIVE_TAB = stringPreferencesKey("last_active_tab")
+    }
+
+    val preferences: Flow<UiPreferences> = context.csCodeDataStore.data.map { p ->
+        UiPreferences(
+            themeId = p[Keys.THEME_ID] ?: ThemeRegistry.DEFAULT_ID,
+            followSystem = p[Keys.FOLLOW_SYSTEM] ?: false,
+            glassIntensity = runCatching {
+                GlassIntensity.valueOf(p[Keys.GLASS_INTENSITY] ?: GlassIntensity.BALANCED.name)
+            }.getOrDefault(GlassIntensity.BALANCED),
+            respectBatterySaver = p[Keys.RESPECT_BATTERY] ?: true,
+            ambientScrim = p[Keys.AMBIENT_SCRIM] ?: 0.34f,
+            wallpaperUri = p[Keys.WALLPAPER_URI],
+            fontSizeSp = (p[Keys.FONT_SIZE] ?: 13).coerceIn(10, 22),
+            fontFamily = p[Keys.FONT_FAMILY] ?: "monospace",
+            tabSize = if ((p[Keys.TAB_SIZE] ?: 2) == 4) 4 else 2,
+            insertSpaces = p[Keys.INSERT_SPACES] ?: true,
+            wordWrap = p[Keys.WORD_WRAP] ?: false,
+            showLineNumbers = p[Keys.LINE_NUMBERS] ?: true,
+            autoSave = p[Keys.AUTO_SAVE] ?: false,
+            defaultLineEnding = if (p[Keys.DEFAULT_EOL] == "CRLF") LineEnding.CRLF else LineEnding.LF,
+            formatOnSave = p[Keys.FORMAT_ON_SAVE] ?: false,
+            bracketHighlight = p[Keys.BRACKET_HL] ?: true,
+            showAccessoryBar = p[Keys.ACCESSORY_BAR] ?: true,
+            showHiddenFiles = p[Keys.SHOW_HIDDEN] ?: false,
+            respectGitignore = p[Keys.RESPECT_GITIGNORE] ?: true,
+            confirmDelete = p[Keys.CONFIRM_DELETE] ?: true,
+            wasmExecutionEnabled = p[Keys.WASM_ENABLED] ?: true,
+            wasmMemoryCapMb = (p[Keys.WASM_MEM_MB] ?: 16).coerceIn(4, 64),
+            wasmFuelMillions = (p[Keys.WASM_FUEL_M] ?: 2).coerceIn(1, 20),
+            onboardingCompleted = p[Keys.ONBOARDING_DONE] ?: false,
+            persistedTreeUris = p[Keys.TREE_URIS] ?: emptySet(),
+            activeTreeUri = p[Keys.ACTIVE_TREE],
+            lastOpenTabUris = p[Keys.OPEN_TABS]?.split('\n')?.filter { it.isNotBlank() } ?: emptyList(),
+            lastActiveTabUri = p[Keys.ACTIVE_TAB],
+        )
+    }
+
+    suspend fun setTheme(id: String) = edit { it[Keys.THEME_ID] = id }
+    suspend fun setFollowSystem(v: Boolean) = edit { it[Keys.FOLLOW_SYSTEM] = v }
+    suspend fun setGlassIntensity(v: GlassIntensity) = edit { it[Keys.GLASS_INTENSITY] = v.name }
+    suspend fun setRespectBatterySaver(v: Boolean) = edit { it[Keys.RESPECT_BATTERY] = v }
+    suspend fun setAmbientScrim(v: Float) = edit { it[Keys.AMBIENT_SCRIM] = v.coerceIn(0f, 0.7f) }
+    suspend fun setWallpaperUri(uri: String?) = edit {
+        if (uri == null) it.remove(Keys.WALLPAPER_URI) else it[Keys.WALLPAPER_URI] = uri
+    }
+    suspend fun setFontSize(sp: Int) = edit { it[Keys.FONT_SIZE] = sp.coerceIn(10, 22) }
+    suspend fun setFontFamily(family: String) = edit { it[Keys.FONT_FAMILY] = family }
+    suspend fun setTabSize(size: Int) = edit { it[Keys.TAB_SIZE] = if (size == 4) 4 else 2 }
+    suspend fun setInsertSpaces(v: Boolean) = edit { it[Keys.INSERT_SPACES] = v }
+    suspend fun setWordWrap(v: Boolean) = edit { it[Keys.WORD_WRAP] = v }
+    suspend fun setShowLineNumbers(v: Boolean) = edit { it[Keys.LINE_NUMBERS] = v }
+    suspend fun setAutoSave(v: Boolean) = edit { it[Keys.AUTO_SAVE] = v }
+    suspend fun setDefaultLineEnding(eol: LineEnding) = edit { it[Keys.DEFAULT_EOL] = eol.name }
+    suspend fun setFormatOnSave(v: Boolean) = edit { it[Keys.FORMAT_ON_SAVE] = v }
+    suspend fun setBracketHighlight(v: Boolean) = edit { it[Keys.BRACKET_HL] = v }
+    suspend fun setShowAccessoryBar(v: Boolean) = edit { it[Keys.ACCESSORY_BAR] = v }
+    suspend fun setShowHiddenFiles(v: Boolean) = edit { it[Keys.SHOW_HIDDEN] = v }
+    suspend fun setRespectGitignore(v: Boolean) = edit { it[Keys.RESPECT_GITIGNORE] = v }
+    suspend fun setConfirmDelete(v: Boolean) = edit { it[Keys.CONFIRM_DELETE] = v }
+    suspend fun setWasmEnabled(v: Boolean) = edit { it[Keys.WASM_ENABLED] = v }
+    suspend fun setWasmLimits(memMb: Int, fuelMillions: Int) = edit {
+        it[Keys.WASM_MEM_MB] = memMb.coerceIn(4, 64)
+        it[Keys.WASM_FUEL_M] = fuelMillions.coerceIn(1, 20)
+    }
+    suspend fun setOnboardingCompleted(v: Boolean) = edit { it[Keys.ONBOARDING_DONE] = v }
+
+    suspend fun addPersistedTree(uri: String) = edit {
+        val current = it[Keys.TREE_URIS] ?: emptySet()
+        it[Keys.TREE_URIS] = current + uri
+        it[Keys.ACTIVE_TREE] = uri
+    }
+
+    suspend fun removePersistedTree(uri: String) = edit {
+        val updated = (it[Keys.TREE_URIS] ?: emptySet()) - uri
+        it[Keys.TREE_URIS] = updated
+        if (it[Keys.ACTIVE_TREE] == uri) {
+            val next = updated.firstOrNull()
+            if (next == null) it.remove(Keys.ACTIVE_TREE) else it[Keys.ACTIVE_TREE] = next
+        }
+    }
+
+    suspend fun setActiveTree(uri: String) = edit { it[Keys.ACTIVE_TREE] = uri }
+
+    suspend fun saveSession(tabUris: List<String>, activeUri: String?) = edit {
+        it[Keys.OPEN_TABS] = tabUris.joinToString("\n")
+        if (activeUri == null) it.remove(Keys.ACTIVE_TAB) else it[Keys.ACTIVE_TAB] = activeUri
+    }
+
+    private suspend fun edit(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
+        context.csCodeDataStore.edit(block)
+    }
+}

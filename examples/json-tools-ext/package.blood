@@ -1,0 +1,12 @@
+Package {
+    name: "json_tools_ext"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: [
+            "ext_api_version"
+            "ext_format_json"
+            "ext_minify_json"
+            "ext_lint_json"
+        ]
+    }
+}

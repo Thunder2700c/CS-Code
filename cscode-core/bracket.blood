@@ -1,0 +1,106 @@
+namespace cscode_core
+
+@derive(Copy, std.Eq, std.Show)
+pub struct BracketMatchResult {
+    pub found: bool
+    pub open_pos: u64
+    pub close_pos: u64
+}
+
+priv fn is_open_delim(b: u8) -> bool {
+    b == 40 || b == 91 || b == 123 // ( [ {
+}
+
+priv fn is_close_delim(b: u8) -> bool {
+    b == 41 || b == 93 || b == 125 // ) ] }
+}
+
+priv fn matching_close(open_b: u8) -> u8 {
+    match open_b {
+        40 => 41
+        91 => 93
+        123 => 125
+        _ => 0
+    }
+}
+
+/// Matches `()`, `[]`, or `{}` at `cursor` using a single lexer pass over strings and comments
+/// (`// ...` and `/* ... */`), so backward matches are unaffected by quotes or escaped braces.
+pub fn match_bracket(bytes: [u8], cursor: u64) -> BracketMatchResult {
+    let none = BracketMatchResult { found: false, open_pos: 0, close_pos: 0 }
+    if bytes.len() == 0 || cursor >= bytes.len() { return none }
+    let ch = bytes[cursor]
+    if !is_open_delim(ch) && !is_close_delim(ch) { return none }
+
+    let stack_pos: Vec<u64> = []
+    let stack_ch: Vec<u8> = []
+    let i: u64 = 0
+    let in_quote: u8 = 0
+    let in_line_cmt = false
+    let in_block_cmt = false
+
+    while i < bytes.len() {
+        let b = bytes[i]
+        if in_line_cmt {
+            if b == 10 { in_line_cmt = false }
+            i += 1
+            continue
+        }
+        if in_block_cmt {
+            if b == 42 && i + 1 < bytes.len() && bytes[i + 1] == 47 {
+                in_block_cmt = false
+                i += 2
+                continue
+            }
+            i += 1
+            continue
+        }
+        if in_quote != 0 {
+            if b == 92 && i + 1 < bytes.len() {
+                i += 2
+                continue
+            }
+            if b == in_quote { in_quote = 0 }
+            i += 1
+            continue
+        }
+        if b == 47 && i + 1 < bytes.len() && bytes[i + 1] == 47 {
+            in_line_cmt = true
+            i += 2
+            continue
+        }
+        if b == 47 && i + 1 < bytes.len() && bytes[i + 1] == 42 {
+            in_block_cmt = true
+            i += 2
+            continue
+        }
+        if b == 34 || b == 39 {
+            in_quote = b
+            i += 1
+            continue
+        }
+        if is_open_delim(b) {
+            stack_pos.push(i)
+            stack_ch.push(b)
+        } else if is_close_delim(b) {
+            if !stack_ch.is_empty() {
+                let top_idx = stack_ch.len() - 1
+                let open_b = stack_ch[top_idx]
+                if matching_close(open_b) == b {
+                    let open_p = stack_pos[top_idx]
+                    let _ = stack_ch.pop() catch { NotFound => 0 }
+                    let _ = stack_pos.pop() catch { NotFound => 0 }
+                    if open_p == cursor || i == cursor {
+                        return BracketMatchResult {
+                            found: true
+                            open_pos: open_p
+                            close_pos: i
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    none
+}

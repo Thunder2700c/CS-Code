@@ -1,0 +1,574 @@
+namespace cscode_core
+
+// Strict `.csext` (ZIP) package parser & `manifest.json` validator.
+// Rejects zip-slip (`../`), absolute paths, backslashes, NUL/control chars,
+// duplicate entries, encrypted entries, symlinks (Unix S_IFLNK), and zip bombs.
+
+pub const CSEXT_API_VERSION: u64 = 1
+const MAX_ZIP_ENTRIES: u64 = 256
+const MAX_SINGLE_ENTRY_BYTES: u64 = 16777216  // 16 MiB
+const MAX_TOTAL_ENTRY_BYTES: u64 = 67108864   // 64 MiB
+const MAX_MANIFEST_BYTES: u64 = 262144        // 256 KiB
+const MAX_COMPRESS_RATIO: u64 = 100
+const ZIP_SIG_LOCAL: u32 = 0x04034B50
+const ZIP_SIG_CD: u32 = 0x02014B50
+const ZIP_SIG_EOCD: u32 = 0x06054B50
+const UNIX_MODE_TYPE_MASK: u32 = 0xF000
+const UNIX_MODE_SYMLINK: u32 = 0xA000 // 0o120000
+
+@derive(std.Eq, std.Show)
+pub struct ExtCommand {
+    pub id: str
+    pub title: str
+}
+
+@derive(std.Eq, std.Show)
+pub struct ExtManifest {
+    pub id: str
+    pub name: str
+    pub version: str
+    pub api_version: u64
+    pub description: str
+    pub author: str
+    pub wasm_entry: Option<str>
+    pub permissions: Vec<str>
+    pub file_associations: Vec<str>
+    pub grammar_paths: Vec<str>
+    pub theme_paths: Vec<str>
+    pub commands: Vec<ExtCommand>
+    pub has_external_lsp: bool
+}
+
+@derive(std.Eq, std.Show)
+pub enum CsextError {
+    BadZip { reason: str }
+    UnsafePath { path: str, reason: str }
+    SymlinkRejected { path: str }
+    BombLimit { reason: str }
+    MissingEntry { path: str }
+    InvalidManifest { reason: str }
+    InvalidPermission { perm: str }
+    BadWasm { path: str, reason: str }
+    Io { reason: str }
+}
+
+pub fn CsextError.message(e: CsextError) -> str {
+    match e {
+        .BadZip { reason } => "invalid .csext zip: $reason"
+        .UnsafePath { path, reason } => "unsafe path '$path': $reason"
+        .SymlinkRejected { path } => "symlink rejected in .csext: $path"
+        .BombLimit { reason } => "zip bomb limit exceeded: $reason"
+        .MissingEntry { path } => "missing required entry: $path"
+        .InvalidManifest { reason } => "invalid manifest.json: $reason"
+        .InvalidPermission { perm } => "disallowed permission: $perm"
+        .BadWasm { path, reason } => "invalid wasm '$path': $reason"
+        .Io { reason } => "io error: $reason"
+    }
+}
+
+struct ZipEntryMeta {
+    name: str
+    method: u16
+    crc32: u32
+    comp_size: u64
+    uncomp_size: u64
+    local_offset: u64
+}
+
+priv fn read_u16_le(data: [u8], at: u64) -> Option<u16> {
+    if at + 2 > data.len() { return .None }
+    let v = data[at].to_u16() | (data[at + 1].to_u16() << 8)
+    .Some(v)
+}
+
+priv fn read_u32_le(data: [u8], at: u64) -> Option<u32> {
+    if at + 4 > data.len() { return .None }
+    let b0 = data[at].to_u32()
+    let b1 = data[at + 1].to_u32() << 8
+    let b2 = data[at + 2].to_u32() << 16
+    let b3 = data[at + 3].to_u32() << 24
+    .Some(b0 | b1 | b2 | b3)
+}
+
+priv fn crc32_ieee(bytes: [u8]) -> u32 {
+    let crc: u32 = 0xFFFFFFFF
+    for b in bytes {
+        crc = crc ^ b.to_u32()
+        for _bit in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB88320
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    crc ^ 0xFFFFFFFF
+}
+
+priv fn ascii_lower_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        let lo = if ch >= 65 && ch <= 90 { ch + 32 } else { ch }
+        out.push_byte(lo)
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+/// Validates a relative path inside a `.csext` archive (rejects zip-slip, abs paths, backslashes, NUL).
+pub fn validate_entry_path(raw: str) fails { CsextError } {
+    if raw.is_empty() {
+        fail .UnsafePath { path: "", reason: "empty path" }
+    }
+    if raw.starts_with("/") {
+        fail .UnsafePath { path: raw.clone(), reason: "absolute POSIX path" }
+    }
+    // Reject Windows drive prefix like `C:` or UNC
+    if raw.len() >= 2 && raw.byte(1) == 58 {
+        let c = raw.byte(0)
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) {
+            fail .UnsafePath { path: raw.clone(), reason: "Windows drive prefix" }
+        }
+    }
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b == 0 || b < 32 {
+            fail .UnsafePath { path: raw.clone(), reason: "control or NUL byte" }
+        }
+        if b == 92 { // backslash
+            fail .UnsafePath { path: raw.clone(), reason: "backslash not allowed" }
+        }
+    }
+    let parts = raw.split("/")
+    for seg in parts {
+        if seg == ".." {
+            fail .UnsafePath { path: raw.clone(), reason: "parent traversal '..' rejected" }
+        }
+        if seg == "." {
+            fail .UnsafePath { path: raw.clone(), reason: "dot segment '.' rejected" }
+        }
+    }
+}
+
+priv fn find_eocd(data: [u8]) -> Option<u64> {
+    if data.len() < 22 { return .None }
+    let max_back = std.num.min(data.len(), 65557)
+    let min_pos = data.len() - max_back
+    let pos = data.len() - 22
+    loop {
+        if read_u32_le(data, pos) is .Some(sig) {
+            if sig == ZIP_SIG_EOCD {
+                if read_u16_le(data, pos + 20) is .Some(comment_len) {
+                    if pos + 22 + comment_len.to_u64() == data.len() {
+                        break .Some(pos)
+                    }
+                }
+            }
+        }
+        if pos == min_pos { break .None }
+        pos -= 1
+    }
+}
+
+priv fn parse_zip_directory(data: [u8]) -> Vec<ZipEntryMeta> fails { CsextError } {
+    let .Some(eocd_at) = find_eocd(data) else {
+        fail .BadZip { reason: "end-of-central-directory record not found" }
+    }
+    let .Some(disk_no) = read_u16_le(data, eocd_at + 4) else {
+        fail .BadZip { reason: "truncated EOCD" }
+    }
+    let .Some(cd_disk) = read_u16_le(data, eocd_at + 6) else {
+        fail .BadZip { reason: "truncated EOCD" }
+    }
+    if disk_no != 0 || cd_disk != 0 {
+        fail .BadZip { reason: "multi-disk ZIP not supported" }
+    }
+    let .Some(entry_count_u16) = read_u16_le(data, eocd_at + 10) else {
+        fail .BadZip { reason: "truncated EOCD entry count" }
+    }
+    let .Some(cd_size_u32) = read_u32_le(data, eocd_at + 12) else {
+        fail .BadZip { reason: "truncated EOCD cd size" }
+    }
+    let .Some(cd_offset_u32) = read_u32_le(data, eocd_at + 16) else {
+        fail .BadZip { reason: "truncated EOCD cd offset" }
+    }
+    let entry_count = entry_count_u16.to_u64()
+    if entry_count > MAX_ZIP_ENTRIES {
+        fail .BombLimit { reason: "too many archive entries" }
+    }
+    let cd_offset = cd_offset_u32.to_u64()
+    let cd_size = cd_size_u32.to_u64()
+    if cd_offset > data.len() || cd_size > data.len() - cd_offset {
+        fail .BadZip { reason: "central directory out of bounds" }
+    }
+
+    let entries: Vec<ZipEntryMeta> = []
+    let seen_lower: Set<str> = Set.new()
+    let total_uncomp: u64 = 0
+    let cursor = cd_offset
+    let cd_end = cd_offset + cd_size
+
+    for _i in 0..entry_count {
+        if cursor + 46 > cd_end {
+            fail .BadZip { reason: "truncated central directory header" }
+        }
+        let .Some(sig) = read_u32_le(data, cursor) else {
+            fail .BadZip { reason: "truncated central directory signature" }
+        }
+        if sig != ZIP_SIG_CD {
+            fail .BadZip { reason: "bad central directory signature" }
+        }
+        let .Some(ver_made) = read_u16_le(data, cursor + 4) else {
+            fail .BadZip { reason: "truncated central directory" }
+        }
+        let .Some(gp_flags) = read_u16_le(data, cursor + 8) else {
+            fail .BadZip { reason: "truncated central directory" }
+        }
+        if (gp_flags & 1) != 0 {
+            fail .BadZip { reason: "encrypted entries not allowed" }
+        }
+        let .Some(method) = read_u16_le(data, cursor + 10) else {
+            fail .BadZip { reason: "truncated central directory" }
+        }
+        if method != 0 && method != 8 {
+            fail .BadZip { reason: "unsupported compression method (only STORE/DEFLATE)" }
+        }
+        let .Some(crc) = read_u32_le(data, cursor + 16) else {
+            fail .BadZip { reason: "truncated central directory" }
+        }
+        let .Some(comp_u32) = read_u32_le(data, cursor + 20) else {
+            fail .BadZip { reason: "truncated central directory" }
+        }
+        let .Some(uncomp_u32) = read_u32_le(data, cursor + 24) else {
+            fail .BadZip { reason: "truncated central directory" }
+        }
+        let .Some(name_len_u16) = read_u16_le(data, cursor + 28) else {
+            fail .BadZip { reason: "truncated central directory" }
+        }
+        let .Some(extra_len_u16) = read_u16_le(data, cursor + 30) else {
+            fail .BadZip { reason: "truncated central directory" }
+        }
+        let .Some(comment_len_u16) = read_u16_le(data, cursor + 32) else {
+            fail .BadZip { reason: "truncated central directory" }
+        }
+        let .Some(ext_attr) = read_u32_le(data, cursor + 38) else {
+            fail .BadZip { reason: "truncated central directory" }
+        }
+        let .Some(local_off_u32) = read_u32_le(data, cursor + 42) else {
+            fail .BadZip { reason: "truncated central directory" }
+        }
+
+        let name_len = name_len_u16.to_u64()
+        let extra_len = extra_len_u16.to_u64()
+        let cmt_len = comment_len_u16.to_u64()
+        if cursor + 46 + name_len + extra_len + cmt_len > cd_end {
+            fail .BadZip { reason: "central directory entry overflows bounds" }
+        }
+        let name_bytes = data[(cursor + 46)..(cursor + 46 + name_len)]
+        let name = std.text.from_utf8_slice(name_bytes) catch {
+            std.Malformed { .. } => fail .BadZip { reason: "non-UTF-8 entry name" }
+        }
+        validate_entry_path(name)?
+
+        // Reject Unix symlinks (version made by Unix == 3, mode S_IFLNK)
+        let host_os = ver_made >> 8
+        let unix_mode = ext_attr >> 16
+        if (host_os == 3 || unix_mode != 0) && (unix_mode & UNIX_MODE_TYPE_MASK) == UNIX_MODE_SYMLINK {
+            fail .SymlinkRejected { path: name }
+        }
+
+        let comp_size = comp_u32.to_u64()
+        let uncomp_size = uncomp_u32.to_u64()
+        if uncomp_size > MAX_SINGLE_ENTRY_BYTES {
+            fail .BombLimit { reason: "entry exceeds 16 MiB cap" }
+        }
+        if total_uncomp > MAX_TOTAL_ENTRY_BYTES - uncomp_size {
+            fail .BombLimit { reason: "archive exceeds 64 MiB uncompressed cap" }
+        }
+        if uncomp_size > 65536 && (comp_size == 0 || uncomp_size / comp_size > MAX_COMPRESS_RATIO) {
+            fail .BombLimit { reason: "compression ratio exceeds 100:1" }
+        }
+        total_uncomp += uncomp_size
+
+        let lower = ascii_lower_str(name)
+        if seen_lower.contains(lower) {
+            fail .UnsafePath { path: name, reason: "duplicate entry path" }
+        }
+        seen_lower.insert(move lower)
+
+        entries.push(ZipEntryMeta {
+            name
+            method
+            crc32: crc
+            comp_size
+            uncomp_size
+            local_offset: local_off_u32.to_u64()
+        })
+        cursor = cursor + 46 + name_len + extra_len + cmt_len
+    }
+    entries
+}
+
+priv fn read_zip_entry(data: [u8], meta: ZipEntryMeta, max_bytes: u64) -> Vec<u8> fails { CsextError } {
+    if meta.uncomp_size > max_bytes {
+        fail .BombLimit { reason: "entry exceeds requested size cap" }
+    }
+    let off = meta.local_offset
+    if off + 30 > data.len() {
+        fail .BadZip { reason: "local file header out of bounds" }
+    }
+    let .Some(sig) = read_u32_le(data, off) else {
+        fail .BadZip { reason: "truncated local header" }
+    }
+    if sig != ZIP_SIG_LOCAL {
+        fail .BadZip { reason: "bad local file header signature" }
+    }
+    let .Some(name_len) = read_u16_le(data, off + 26) else {
+        fail .BadZip { reason: "truncated local header" }
+    }
+    let .Some(extra_len) = read_u16_le(data, off + 28) else {
+        fail .BadZip { reason: "truncated local header" }
+    }
+    let payload_off = off + 30 + name_len.to_u64() + extra_len.to_u64()
+    if payload_off > data.len() || meta.comp_size > data.len() - payload_off {
+        fail .BadZip { reason: "entry payload out of bounds" }
+    }
+    let payload = data[payload_off..(payload_off + meta.comp_size)]
+    let out: Vec<u8> = if meta.method == 0 {
+        if meta.comp_size != meta.uncomp_size {
+            fail .BadZip { reason: "stored entry size mismatch" }
+        }
+        payload.to_vec()
+    } else {
+        let cap = std.num.max(meta.uncomp_size, max_bytes)
+        std.compress.deflate.inflate_raw(payload, cap) catch {
+            std.compress.deflate.Error.OutputTooLarge => fail .BombLimit { reason: "deflated stream exceeds cap" }
+            e => fail .BadZip { reason: "deflate error: $e" }
+        }
+    }
+    if out.len() != meta.uncomp_size {
+        fail .BadZip { reason: "decompressed length mismatch" }
+    }
+    if crc32_ieee(out.view_of()) != meta.crc32 {
+        fail .BadZip { reason: "CRC32 checksum mismatch for ${meta.name}" }
+    }
+    out
+}
+
+priv fn is_allowed_permission(p: str) -> bool {
+    p == "document:read"
+        || p == "document:format"
+        || p == "document:lint"
+        || p == "grammar:register"
+        || p == "theme:register"
+        || p == "command:register"
+        || p == "lsp:external"
+}
+
+priv fn is_valid_ext_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 80 { return false }
+    if id.contains("..") { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        let ok = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 46 || b == 45 || b == 95
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn is_valid_semver(v: str) -> bool {
+    let parts = v.split(".")
+    if parts.len() != 3 { return false }
+    for seg in parts {
+        if seg.is_empty() { return false }
+        for i in 0..seg.len() {
+            let b = seg.byte(i)
+            if b < 48 || b > 57 { return false }
+        }
+    }
+    true
+}
+
+priv fn get_required_str(obj: view std.json.Value, key: str) -> str fails { CsextError } {
+    let .Some(fv) = std.json.Value.get_view(obj, key) else {
+        fail .InvalidManifest { reason: "missing required field '$key'" }
+    }
+    let .Some(s) = std.json.Value.as_str(fv) else {
+        fail .InvalidManifest { reason: "field '$key' must be a string" }
+    }
+    if s.trim().is_empty() {
+        fail .InvalidManifest { reason: "field '$key' must not be empty" }
+    }
+    s
+}
+
+priv fn get_optional_str(obj: view std.json.Value, key: str) -> str {
+    let .Some(fv) = std.json.Value.get_view(obj, key) else { return "" }
+    std.json.Value.as_str(fv) ?? ""
+}
+
+priv fn read_str_array(obj: view std.json.Value, key: str) -> Vec<str> fails { CsextError } {
+    let out: Vec<str> = []
+    let .Some(av) = std.json.Value.get_view(obj, key) else { return out }
+    if !std.json.Value.is_array(av) {
+        fail .InvalidManifest { reason: "field '$key' must be an array" }
+    }
+    let n = std.json.Value.len(av)
+    for i in 0..n {
+        let .Some(elem) = std.json.Value.at_view(av, i) else { continue }
+        let .Some(s) = std.json.Value.as_str(elem) else {
+            fail .InvalidManifest { reason: "entries in '$key' must be strings" }
+        }
+        out.push(move s)
+    }
+    out
+}
+
+/// Validates a `.csext` `manifest.json` payload strictly.
+pub fn validate_manifest_json(bytes: [u8]) -> ExtManifest fails { CsextError } {
+    let doc = std.json.decode_value_bytes(bytes, 32) catch {
+        err => fail .InvalidManifest { reason: "syntax error at byte ${err.at}: expected ${err.expected}" }
+    }
+    if !std.json.Value.is_object(doc) {
+        fail .InvalidManifest { reason: "root must be a JSON object" }
+    }
+    let id = get_required_str(doc, "id")?
+    if !is_valid_ext_id(id) {
+        fail .InvalidManifest { reason: "invalid id '$id' (use lowercase [a-z0-9._-])" }
+    }
+    let name = get_required_str(doc, "name")?
+    if name.len() > 80 {
+        fail .InvalidManifest { reason: "name exceeds 80 characters" }
+    }
+    let version = get_required_str(doc, "version")?
+    if !is_valid_semver(version) {
+        fail .InvalidManifest { reason: "invalid semver version '$version'" }
+    }
+    let .Some(api_v) = std.json.Value.get_view(doc, "apiVersion") else {
+        fail .InvalidManifest { reason: "missing required field 'apiVersion'" }
+    }
+    let .Some(api_num) = std.json.Value.as_u64(api_v) else {
+        fail .InvalidManifest { reason: "'apiVersion' must be an integer" }
+    }
+    if api_num != CSEXT_API_VERSION {
+        fail .InvalidManifest { reason: "unsupported apiVersion $api_num (expected $CSEXT_API_VERSION)" }
+    }
+
+    let perms = read_str_array(doc, "permissions")?
+    for p in perms {
+        if !is_allowed_permission(p) {
+            fail .InvalidPermission { perm: p.clone() }
+        }
+    }
+
+    let wasm_entry: Option<str> = .None
+    if std.json.Value.get_view(doc, "wasm") is .Some(wv) {
+        let .Some(wp) = std.json.Value.as_str(wv) else {
+            fail .InvalidManifest { reason: "field 'wasm' must be a string path" }
+        }
+        validate_entry_path(wp)?
+        if !wp.ends_with(".wasm") {
+            fail .InvalidManifest { reason: "wasm entry '$wp' must end with .wasm" }
+        }
+        wasm_entry = .Some(move wp)
+    }
+
+    let file_associations = read_str_array(doc, "fileAssociations")?
+    let grammar_paths = read_str_array(doc, "grammars")?
+    for gp in grammar_paths { validate_entry_path(gp)? }
+    let theme_paths = read_str_array(doc, "themes")?
+    for tp in theme_paths { validate_entry_path(tp)? }
+
+    let commands: Vec<ExtCommand> = []
+    if std.json.Value.get_view(doc, "commands") is .Some(cv) {
+        if !std.json.Value.is_array(cv) {
+            fail .InvalidManifest { reason: "field 'commands' must be an array" }
+        }
+        let n = std.json.Value.len(cv)
+        for i in 0..n {
+            let .Some(item) = std.json.Value.at_view(cv, i) else { continue }
+            if !std.json.Value.is_object(item) {
+                fail .InvalidManifest { reason: "command entry must be an object" }
+            }
+            let cid = get_required_str(item, "id")?
+            let ctitle = get_required_str(item, "title")?
+            commands.push(ExtCommand { id: cid, title: ctitle })
+        }
+    }
+
+    let has_external_lsp = std.json.Value.get_view(doc, "lsp").is_some()
+    ExtManifest {
+        id
+        name
+        version
+        api_version: api_num
+        description: get_optional_str(doc, "description")
+        author: get_optional_str(doc, "author")
+        wasm_entry
+        permissions: perms
+        file_associations
+        grammar_paths
+        theme_paths
+        commands
+        has_external_lsp
+    }
+}
+
+priv fn find_entry(entries: [ZipEntryMeta], target: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].name == target { return .Some(i) }
+    }
+    .None
+}
+
+priv fn has_wasm_magic(bytes: [u8]) -> bool {
+    bytes.len() >= 8
+        && bytes[0] == 0
+        && bytes[1] == 97
+        && bytes[2] == 115
+        && bytes[3] == 109
+        && bytes[4] == 1
+        && bytes[5] == 0
+        && bytes[6] == 0
+        && bytes[7] == 0
+}
+
+/// Validates an entire `.csext` ZIP package in memory: zip-slip/symlink/bomb checks,
+/// `manifest.json` schema validation, referenced asset checks, and `.wasm` header magic.
+pub fn validate_csext_bytes(data: [u8]) -> ExtManifest fails { CsextError } {
+    let entries = parse_zip_directory(data)?
+    let .Some(m_idx) = find_entry(entries.view_of(), "manifest.json") else {
+        fail .MissingEntry { path: "manifest.json" }
+    }
+    let manifest_raw = read_zip_entry(data, entries[m_idx], MAX_MANIFEST_BYTES)?
+    let manifest = validate_manifest_json(manifest_raw.view_of())?
+
+    if manifest.wasm_entry.clone() is .Some(wp) {
+        let .Some(w_idx) = find_entry(entries.view_of(), wp) else {
+            fail .MissingEntry { path: wp }
+        }
+        let wasm_bytes = read_zip_entry(data, entries[w_idx], MAX_SINGLE_ENTRY_BYTES)?
+        if !has_wasm_magic(wasm_bytes.view_of()) {
+            fail .BadWasm { path: wp, reason: "missing WebAssembly v1 magic header" }
+        }
+    }
+    for gp in manifest.grammar_paths {
+        if find_entry(entries.view_of(), gp).is_none() {
+            fail .MissingEntry { path: gp.clone() }
+        }
+    }
+    for tp in manifest.theme_paths {
+        if find_entry(entries.view_of(), tp).is_none() {
+            fail .MissingEntry { path: tp.clone() }
+        }
+    }
+    manifest
+}
+
+/// Reads a `.csext` file (bounded to 32 MiB, no symlink follow) and validates it.
+pub fn validate_csext_file(path: str) -> ExtManifest needs { std.sys.Fs } fails { CsextError } {
+    let buf = std.sys.Fs.read_regular_bounded_nofollow(path, 33554432) catch {
+        err => fail .Io { reason: "$err" }
+    }
+    validate_csext_bytes(buf.view_of())?
+}

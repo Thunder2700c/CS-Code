@@ -1,0 +1,263 @@
+namespace cscode_core
+
+@derive(std.Eq, std.Show)
+pub struct SearchMatch {
+    pub path: str
+    pub line: u64
+    pub col: u64
+    pub preview: str
+}
+
+@derive(Copy)
+pub struct SearchOptions {
+    pub include_hidden: bool = false
+    pub respect_gitignore: bool = true
+    pub case_sensitive: bool = true
+    pub is_regex: bool = false
+    pub max_file_bytes: u64 = 2097152
+    pub offset: u64 = 0
+    pub limit: u64 = 50
+}
+
+pub struct SearchPage {
+    pub total_matches: u64
+    pub cancelled: bool
+    pub error: str
+    pub items: Vec<SearchMatch>
+}
+
+@derive(Copy)
+pub struct CancelToken {
+    pub cancelled: bool = false
+}
+
+priv fn ascii_eq(a: u8, b: u8, case_sensitive: bool) -> bool {
+    if a == b { return true }
+    if case_sensitive { return false }
+    let la = if a >= 65 && a <= 90 { a + 32 } else { a }
+    let lb = if b >= 65 && b <= 90 { b + 32 } else { b }
+    la == lb
+}
+
+priv fn find_in_slice(hay: [u8], needle: [u8], from: u64, case_sensitive: bool) -> Option<u64> {
+    if needle.len() == 0 || needle.len() > hay.len() { return .None }
+    let last = hay.len() - needle.len()
+    let i = from
+    while i <= last {
+        let matched = for j in 0..needle.len() {
+            if !ascii_eq(hay[i + j], needle[j], case_sensitive) {
+                break false
+            }
+        } else {
+            true
+        }
+        if matched { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn ends_with_bytes(name: str, suffix: str) -> bool {
+    if name.len() < suffix.len() { return false }
+    let start = name.len() - suffix.len()
+    for i in 0..suffix.len() {
+        if name.byte(start + i) != suffix.byte(i) { return false }
+    }
+    true
+}
+
+priv fn load_gitignore_patterns(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let patterns: Vec<str> = []
+    let gi_path = std.path.join(root, ".gitignore")
+    let raw = std.sys.Fs.read_text(gi_path) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return patterns
+    }
+    let lines = raw.lines()
+    for line in lines {
+        let t = line.trim()
+        if t.is_empty() || t.starts_with("#") || t.starts_with("!") {
+            continue
+        }
+        let cleaned = if t.ends_with("/") {
+            t[0..(t.len() - 1)].clone()
+        } else if t.starts_with("/") {
+            t[1..t.len()].clone()
+        } else {
+            t.clone()
+        }
+        if !cleaned.is_empty() {
+            patterns.push(move cleaned)
+        }
+    }
+    patterns
+}
+
+priv fn is_ignored(name: str, patterns: [str]) -> bool {
+    for pat in patterns {
+        if pat.starts_with("*.") {
+            if ends_with_bytes(name, pat[1..pat.len()]) { return true }
+        } else if pat == name {
+            return true
+        }
+    }
+    false
+}
+
+priv fn trim_preview(line_bytes: [u8]) -> str {
+    let max_len = std.num.min(line_bytes.len(), 160)
+    let sliced = line_bytes[0..max_len]
+    let valid_end = sliced.len()
+    while valid_end > 0 {
+        let ok = std.bytes.validate_utf8(sliced[0..valid_end]) catch {
+            std.Malformed { .. } => { valid_end -= 1; continue }
+        }
+        let _ = ok
+        break
+    }
+    std.text.from_utf8_lossy(sliced[0..valid_end])
+}
+
+priv fn search_file(
+    rel_path: str,
+    bytes: [u8],
+    needle: [u8],
+    regex_opt: Option<CompiledRegex>,
+    opts: SearchOptions,
+    mut total: u64,
+    mut out: Vec<SearchMatch>,
+) {
+    if is_likely_binary(bytes, 4096) { return }
+    let at: u64 = 0
+    let line_num: u64 = 1
+    while at < bytes.len() {
+        let start = at
+        let end = std.bytes.next_line(bytes, mut at)
+        let line_slice = bytes[start..end]
+        let pos: u64 = 0
+        while pos <= line_slice.len() {
+            let hit: Option<u64> = match regex_opt {
+                .Some(re) => regex_find_on_line(re, line_slice, pos)
+                .None => {
+                    if pos >= line_slice.len() { .None }
+                    else { find_in_slice(line_slice, needle, pos, opts.case_sensitive) }
+                }
+            }
+            match hit {
+                .Some(idx) => {
+                    if total >= opts.offset && out.len() < opts.limit {
+                        let m = SearchMatch {
+                            path: rel_path.clone()
+                            line: line_num
+                            col: idx + 1
+                            preview: trim_preview(line_slice)
+                        }
+                        out.push(move m)
+                    }
+                    total += 1
+                    let step = if opts.is_regex { 1 } else { std.num.max(needle.len(), 1) }
+                    if opts.is_regex {
+                        // Report at most one match per line for regex to avoid redundant zero-width spins
+                        break
+                    }
+                    pos = idx + step
+                }
+                .None => break
+            }
+        }
+        line_num += 1
+    }
+}
+
+priv fn walk_search(
+    dir_path: str,
+    rel_prefix: str,
+    needle: [u8],
+    regex_opt: Option<CompiledRegex>,
+    opts: SearchOptions,
+    patterns: [str],
+    cancel: CancelToken,
+    mut total: u64,
+    mut out: Vec<SearchMatch>,
+) -> bool needs { std.sys.Fs } {
+    if cancel.cancelled { return true }
+    let entries = std.sys.Fs.list(dir_path) catch {
+        std.sys.IoError { .. } => return false
+    }
+    for entry in entries {
+        if cancel.cancelled { return true }
+        let name = entry.name
+        if !opts.include_hidden && name.starts_with(".") { continue }
+        if opts.respect_gitignore && (name == ".git" || is_ignored(name, patterns)) {
+            continue
+        }
+        let child_full = std.path.join(dir_path, name)
+        let child_rel = if rel_prefix.is_empty() {
+            name.clone()
+        } else {
+            let tmp = rel_prefix.clone()
+            tmp.push("/")
+            tmp.push(name)
+            tmp
+        }
+        match entry.kind {
+            .Dir => {
+                let stopped = walk_search(child_full, child_rel, needle, regex_opt, opts, patterns, cancel, mut total, mut out)
+                if stopped { return true }
+            }
+            .File => {
+                if classify_path(name) != .Text { continue }
+                let buf = std.sys.Fs.read_regular_bounded_nofollow(child_full, opts.max_file_bytes) catch {
+                    std.sys.IoError { .. } => continue
+                }
+                search_file(child_rel, buf.view_of(), needle, regex_opt, opts, mut total, mut out)
+            }
+            _ => continue
+        }
+    }
+    false
+}
+
+/// Recursive literal or bounded Thompson-NFA regex workspace search returning a paginated window.
+pub fn search_workspace(
+    root: str,
+    query: str,
+    opts: SearchOptions,
+    cancel: CancelToken,
+) -> SearchPage needs { std.sys.Fs } {
+    let out: Vec<SearchMatch> = []
+    if query.is_empty() || cancel.cancelled {
+        return SearchPage {
+            total_matches: 0
+            cancelled: cancel.cancelled
+            error: ""
+            items: out
+        }
+    }
+    let regex_opt: Option<CompiledRegex> = if opts.is_regex {
+        let compiled = compile_regex(query, opts.case_sensitive) catch {
+            err => return SearchPage {
+                total_matches: 0
+                cancelled: false
+                error: err.message
+                items: out
+            }
+        }
+        .Some(compiled)
+    } else {
+        .None
+    }
+    let patterns = if opts.respect_gitignore {
+        load_gitignore_patterns(root)
+    } else {
+        []
+    }
+    let total: u64 = 0
+    let needle = std.bytes.of_str(query)
+    let stopped = walk_search(root, "", needle.view_of(), regex_opt, opts, patterns.view_of(), cancel, mut total, mut out)
+    SearchPage {
+        total_matches: total
+        cancelled: stopped
+        error: ""
+        items: out
+    }
+}

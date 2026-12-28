@@ -1,0 +1,34 @@
+{
+  "id": "dev.cscode.json-tools",
+  "name": "JSON Tools",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "description": "Format, minify, and lint JSON documents inside the sandboxed WAMR runtime.",
+  "author": "Crimson Studio Code",
+  "license": "MIT",
+  "wasm": "main.wasm",
+  "permissions": [
+    "document:read",
+    "document:format",
+    "document:lint",
+    "command:register"
+  ],
+  "fileAssociations": [".json", ".jsonc"],
+  "commands": [
+    {
+      "id": "json-tools.format",
+      "title": "JSON Tools: Format Document",
+      "handler": "ext_format_json"
+    },
+    {
+      "id": "json-tools.minify",
+      "title": "JSON Tools: Minify Document",
+      "handler": "ext_minify_json"
+    },
+    {
+      "id": "json-tools.lint",
+      "title": "JSON Tools: Lint Document",
+      "handler": "ext_lint_json"
+    }
+  ]
+}

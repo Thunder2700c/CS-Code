@@ -1,0 +1,98 @@
+namespace json_tools_ext
+
+pub const EXT_API_VERSION: i32 = 1
+pub const EXT_ERR_SYNTAX: i32 = -1
+pub const EXT_ERR_UTF8: i32 = -2
+pub const EXT_ERR_BUF_TOO_SMALL: i32 = -3
+
+priv fn copy_into(src: [u8], mut out_buf: [u8]) -> i32 {
+    if src.len() > out_buf.len() { return EXT_ERR_BUF_TOO_SMALL }
+    for i in 0..src.len() {
+        out_buf[i] = src[i]
+    }
+    src.len().to_i32()
+}
+
+priv fn offset_to_line_col(bytes: [u8], offset: u64) -> (u64, u64) {
+    let limit = std.num.min(offset, bytes.len())
+    let line: u64 = 1
+    let col: u64 = 1
+    for i in 0..limit {
+        if bytes[i] == 10 {
+            line += 1
+            col = 1
+        } else if bytes[i] != 13 {
+            col += 1
+        }
+    }
+    (line, col)
+}
+
+@export("ext_api_version")
+pub fn ext_api_version() -> i32 {
+    EXT_API_VERSION
+}
+
+/// Formats JSON with 2-space indentation into `out_buf`. Returns bytes written or negative error code.
+@export("ext_format_json")
+pub fn ext_format_json(input: [u8], mut out_buf: [u8]) -> i32 {
+    let text = std.text.from_utf8_slice(input) catch {
+        std.Malformed { .. } => return EXT_ERR_UTF8
+    }
+    let formatted = std.json.format_pretty(text) catch {
+        std.json.Bad { .. } => return EXT_ERR_SYNTAX
+    }
+    copy_into(std.bytes.of_str(formatted).view_of(), mut out_buf)
+}
+
+/// Minifies valid JSON into `out_buf`. Returns bytes written or negative error code.
+@export("ext_minify_json")
+pub fn ext_minify_json(input: [u8], mut out_buf: [u8]) -> i32 {
+    let val = std.json.decode_value_bytes(input, 128) catch {
+        std.json.Bad { .. } => return EXT_ERR_SYNTAX
+    }
+    let compact = std.json.Value.encode(val)
+    copy_into(std.bytes.of_str(compact).view_of(), mut out_buf)
+}
+
+/// Lints JSON and writes `OK` or `ERR\tline\tcol\tmessage` into `out_buf`.
+@export("ext_lint_json")
+pub fn ext_lint_json(input: [u8], mut out_buf: [u8]) -> i32 {
+    try {
+        let _val = std.json.decode_value_bytes(input, 128)?
+        copy_into(std.bytes.of_str("OK").view_of(), mut out_buf)
+    } catch {
+        err => {
+            let (line, col) = offset_to_line_col(input, err.at)
+            let b = std.bytes.Bytes.with_capacity(128)
+            b.push_str("ERR\t")
+            b.push_u64(line)
+            b.push_byte(9)
+            b.push_u64(col)
+            b.push_byte(9)
+            b.push_str("expected ${err.expected}, found ${err.found}")
+            copy_into(b.view_of(), mut out_buf)
+        }
+    }
+}
+
+test "json_tools_ext format minify and lint" {
+    let out = std.bytes.Bytes.zeroed(256)
+    let raw = std.bytes.of_str("{\"a\":1,\"b\":[2,3]}")
+    let s1 = out.slice_mut(0, 256)
+    let n_fmt = ext_format_json(raw.view_of(), mut s1)
+    assert n_fmt > raw.len().to_i32()
+    let fmt_str = std.text.from_utf8_slice(out.view_of()[0..n_fmt.to_u64()])?
+    assert fmt_str.contains("\n  \"a\": 1")
+
+    let s2 = out.slice_mut(0, 256)
+    let n_min = ext_minify_json(std.bytes.of_str(fmt_str).view_of(), mut s2)
+    assert n_min > 0
+
+    let bad = std.bytes.of_str("{\n  \"x\": 1,\n}")
+    let s3 = out.slice_mut(0, 256)
+    let n_lint = ext_lint_json(bad.view_of(), mut s3)
+    assert n_lint > 0
+    let diag = std.text.from_utf8_slice(out.view_of()[0..n_lint.to_u64()])?
+    assert diag.starts_with("ERR\t3\t1\t")
+}
